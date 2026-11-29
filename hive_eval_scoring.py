@@ -11,9 +11,17 @@ DEFAULT_SCORER = 'anchor_v1'
 LINE_REF_RE_V2 = re.compile(
     r'(?:[\[(]?\b(?i:lines?|lineas?|diff|py|tsx?|js|ya?ml|file)\b[:\s]*|\bL(?=\d{2}|[1-9]\d*\s*-\s*[1-9])|:)(\d{1,6})'
     r'(?:\s*(?i:-|to|a)\s*(\d{1,6}))?')
-BUG_RE_V2 = re.compile(
-    r'\b(?:%s|error|fallo|falla|fuga|roto|rota|incorrect[oa]|defecto|blocker|critical|high|severity|injection|crlf|'
-    r'unsafe|unicodeencodeerror|exception|unhandled|critico|critica|inyeccion|insegur\w*)\b' % BUG_TERMS, re.I)
+STRONG_BUG_RE_V2 = re.compile(
+    r'\b(?:%s|edge_gap|fallo|falla|fuga|roto|rota|incorrect[oa]|defecto|blocker|critical|critico|critica|injection|'
+    r'inyeccion|crlf|unsafe|insegur\w*|unicodeencodeerror|unhandled)\b' % BUG_TERMS, re.I)
+WEAK_BUG_RE_V2 = re.compile(r'\b(?:high|error|exception|severity)\b', re.I)
+BUG_RE_V2 = re.compile(STRONG_BUG_RE_V2.pattern[:-3] + '|high|error|exception|severity)' + chr(92) + 'b', re.I)
+INLINE_CLEAR_RE = re.compile(
+    r'\b(?:correct|correcto|correcta|fine|bien|is right|not a bug|no es un bug|not a defect|sin defectos|looks good)\b',
+    re.I)
+NL = chr(10)
+NUMBERED_RE = re.compile(r'^\d+[.)]\s')
+BULLET_RE = re.compile(r'^[-*+]\s')
 CLEARED_RE = re.compile(
     r'\b(?:checked and (?:found )?correct|checked and fine|found correct|not defects|no defects|not flagged|'
     r'code i did not flag|correct code|sin defectos|codigo correcto|verificado correcto|lo que esta bien|'
@@ -67,11 +75,31 @@ def strip_cleared(text):
             kept.append(line)
     return '\n'.join(kept)
 
+def iter_items(lines):
+    """Group non-blank lines into Markdown item blocks: blank lines end a block; headings, bold headings, numbered
+    items and top-level bullets start one (a bullet directly under a lone heading stays in the heading's block)."""
+    block = []
+    for line in lines:
+        if not line.strip():
+            if block:
+                yield NL.join(block)
+            block = []
+            continue
+        heading = bool(HEADING_RE.match(line) or BOLD_RE.match(line))
+        lone_heading = len(block) == 1 and bool(HEADING_RE.match(block[0]) or BOLD_RE.match(block[0]))
+        bullet = bool(BULLET_RE.match(line)) and not lone_heading
+        if block and (heading or bullet or NUMBERED_RE.match(line)):
+            yield NL.join(block)
+            block = []
+        block.append(line)
+    if block:
+        yield NL.join(block)
+
 def claims_decoy(lines, decoy):
-    """anchor_v2: a kept line near the decoy range carries a bug term, or its adjacent non-empty line does."""
-    lines = [line for line in lines if line.strip()]
-    return any(near(line, decoy['line_range'], LINE_REF_RE_V2) and any(
-        BUG_RE_V2.search(lines[j]) for j in (i - 1, i, i + 1) if 0 <= j < len(lines)) for i, line in enumerate(lines))
+    """anchor_v2: an item block near the decoy range carries a strong claim word, or a weak one with no clearing."""
+    return any(near(item, decoy['line_range'], LINE_REF_RE_V2) and (
+        STRONG_BUG_RE_V2.search(item) or (WEAK_BUG_RE_V2.search(item) and not INLINE_CLEAR_RE.search(item)))
+        for item in iter_items(lines))
 
 def fold_item(item):
     return dict(item, file=fold(item['file']), symbol=fold(item['symbol']) if item.get('symbol') else None,

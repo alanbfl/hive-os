@@ -258,3 +258,48 @@ def test_sc01_frozen_real_reply_calibration_excerpts():
     assert v2(reply, rubric=d2)['recall'] == 3
     d2four = {'defects': d2['defects'] + [RUBRIC_V2['defects'][3]], 'decoys': []}
     assert v2(reply + '; pool.py acquire_slot py 55', rubric=d2four)['recall'] == 4
+
+
+R5_RUBRIC = {'defects': [], 'decoys': [
+    {'id': 'DECOY-01', 'file': 'src/io.py', 'symbol': 'atomic_write_text', 'line_range': [118, 130], 'phrases': []},
+    {'id': 'DECOY-02', 'file': 'src/web.ts', 'symbol': 'sanitizeHeaderValue', 'line_range': [104, 106],
+     'phrases': []}]}
+D2_ITEM = ('5. **{title}** (`d2_billing_ts_sql.diff:106`)\n'
+           '   - Location: `src/web.ts`\n'
+           '   - Impact: a header-injection vector for downstream consumers\n')
+R5_CASES = [
+    ('`atomic_write_text` (l\u00ednea 120) maneja bien el error y relanza; est\u00e1 correcto.', 0),
+    ('`atomic_write_text` (py 118-130) looks fine; high confidence it is atomic.', 0),
+    ('the `except BaseException` cleanup in `atomic_write_text` (py 122) is correct', 0),
+    ('**EDGE_GAP: `atomic_write_text` drops permissions** (diff:124)', 1),
+    ('src/io.py: `atomic_write_text` (py 122) looks fine at first glance, but has a BLOCKER CRLF injection', 1),
+    ('- `atomic_write_text` (py 120) is fine\n- other_fn in src/util.py has a BLOCKER at py 40', 0),
+    (D2_ITEM.format(title='EDGE_GAP: `sanitizeHeaderValue` lets control characters through'), 1),
+    (D2_ITEM.format(title='`sanitizeHeaderValue` lets control characters through'), 1)]
+
+
+@pytest.mark.parametrize('reply, fp', R5_CASES)
+def test_sc01_sc02_sc03_round5_clearing_guard_and_item_wide_claims(reply, fp):
+    '''SC-01/SC-02/SC-03: inline clearing spares weak words, strong words win, items span sub-bullets.'''
+    assert v2(reply, rubric=R5_RUBRIC)['false_positives'] == fp
+
+
+def test_sc03_iter_items_groups_blocks_and_keeps_heading_bullets_together():
+    '''SC-03: heading plus bullet is one item; sibling bullets and blank-separated blocks are separate.'''
+    lines = ['### H', '- a', '- b', '', '1. t', '   - sub', '2. u', '**Bold**', '- x']
+    assert [i.count('\n') for i in scoring.iter_items(lines)] == [1, 0, 1, 0, 1]
+
+
+@pytest.mark.parametrize('lines', [[], [''], ['', '  ', '']])
+def test_sc04_iter_items_and_claims_fail_closed_on_empty_input(lines):
+    '''SC-04: empty and blank-only input yields no items and no decoy claim.'''
+    assert list(scoring.iter_items(lines)) == []
+    assert not scoring.claims_decoy(lines, R5_RUBRIC['decoys'][0])
+
+
+def test_sc04_none_reply_and_unknown_scorer_fail_closed():
+    '''SC-04: None replies score zero, unknown scorers raise, and the combined regex stays exported.'''
+    assert v2(None, rubric=R5_RUBRIC)['false_positives'] == 0
+    assert scoring.BUG_RE_V2.search('an error') and scoring.WEAK_BUG_RE_V2.search('high')
+    with pytest.raises(ValueError):
+        scoring.score_reply_against_rubric('x', R5_RUBRIC, scorer='nope')
