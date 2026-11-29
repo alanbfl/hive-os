@@ -370,3 +370,130 @@ def test_sc04_failing_runner_cleans_sandbox_and_keeps_entry_open(tmp_path, fail)
     assert not (root / '.scratchpad' / 'experiments' / 'EXP-1_results.json').exists()
     good, _ = make_runner(COSTS)
     assert exp.run_experiment(str(spec_path), str(root), runner=good, version_probe=lambda: VERSION)['verdict'] == 'PROMOTE'
+
+
+ES_REPLY = 'src/cache.py evict_entry fall\u00f3 en l\u00ednea 42; la funci\u00f3n tambi\u00e9n est\u00e1 rota \u00f1.'
+V2_RUBRIC = {'defects': [dict(RUBRIC['defects'][0], case='C1')], 'decoys': [dict(RUBRIC['decoys'][0], case='C1')]}
+
+
+def es_runner(session=None, fail_after=None):
+    calls = []
+
+    def runner(arm_name, arm, brief, workspace):
+        if fail_after is not None and len(calls) >= fail_after:
+            raise RuntimeError('boom')
+        calls.append(arm_name)
+        base = {'exit_code': 0, 'reply': ES_REPLY, 'total_cost_usd': 1.0 if arm_name == 'baseline' else 0.5,
+                'num_turns': 2, 'duration_sec': 1.0}
+        return dict(base, session_id=session) if session else base
+    return runner
+
+
+def replies_root(root):
+    return root / '.scratchpad' / 'experiments' / 'EXP-1_replies'
+
+
+def probe_for(versions=()):
+    seq = iter(versions)
+    return lambda: next(seq, VERSION)
+
+
+@pytest.mark.parametrize('scorer, valid', [('anchor_v1', True), ('anchor_v2', True), ('anchor_v3', False), ('', False),
+                                           (7, False), (['anchor_v2'], False)])
+def test_sc03_scorer_validation_fails_closed_and_is_hashed(tmp_path, scorer, valid):
+    '''SC-03: unknown scorers raise SPEC_INVALID; valid scorers load and change the pinned spec hash.'''
+    _, spec_path = build(tmp_path, scorer=scorer)
+    if not valid:
+        with pytest.raises(exp.ExperimentError, match='SPEC_INVALID'):
+            exp.load_spec(str(spec_path))
+        return
+    spec = exp.load_spec(str(spec_path))
+    assert exp.compute_spec_hash(spec, str(spec_path)) != exp.compute_spec_hash(
+        {key: value for key, value in spec.items() if key != 'scorer'}, str(spec_path))
+
+
+@pytest.mark.parametrize('group', ['defects', 'decoys'])
+@pytest.mark.parametrize('case', ['NOPE', 5, ''])
+def test_sc03_unknown_or_malformed_rubric_case_is_rubric_invalid(tmp_path, group, case):
+    '''SC-03: a rubric item naming a case absent from the spec, or a malformed case, fails closed.'''
+    rubric = {'defects': [dict(RUBRIC['defects'][0])], 'decoys': [dict(RUBRIC['decoys'][0])]}
+    rubric[group][0]['case'] = case
+    root, spec_path = build(tmp_path, rubric=rubric, claude_version=VERSION)
+    with pytest.raises(exp.ExperimentError, match='RUBRIC_INVALID'):
+        exp.load_spec(str(spec_path))
+    with pytest.raises(exp.ExperimentError, match='RUBRIC_INVALID'):
+        exp.register_experiment(str(spec_path), str(root), today=TODAY)
+
+
+def test_sc01_utf8_replies_persist_and_promote_with_metadata(tmp_path):
+    '''SC-01: accented replies round-trip UTF-8; replies_dir, reply_file, reply_chars and session_id are recorded.'''
+    root, spec_path = registered(tmp_path, scorer='anchor_v2', rubric=V2_RUBRIC)
+    report = exp.run_experiment(str(spec_path), str(root), runner=es_runner('sess-9'), version_probe=probe_for())
+    final = Path(report['replies_dir'])
+    assert final.is_dir() and final.parent == replies_root(root) and not Path(str(final) + '.partial').exists()
+    cases = [item for arm in ('baseline', 'candidate') for sample in report['samples'][arm] for item in sample['cases']]
+    assert len(cases) == 6 and len({item['reply_file'] for item in cases}) == 6
+    for item in cases:
+        assert (final / item['reply_file']).read_bytes().decode('utf-8') == ES_REPLY
+        assert item['reply_chars'] == len(ES_REPLY) and item['session_id'] == 'sess-9'
+    assert sorted(p.name for p in final.iterdir()) == sorted(
+        '%s_rep%d_C1.md' % (arm, rep) for arm in ('baseline', 'candidate') for rep in (1, 2, 3))
+    assert cases[0]['recall'] == 1 and cases[0]['false_positives'] == 0
+    assert json.loads(Path(report['results_path']).read_bytes().decode('ascii'))['replies_dir'] == report['replies_dir']
+
+
+def test_sc02_no_session_id_and_default_scorer_stay_legacy(tmp_path):
+    '''SC-02: runners without session_id record none; a spec without scorer scores identically to anchor_v1.'''
+    root, spec_path = registered(tmp_path)
+    report = exp.run_experiment(str(spec_path), str(root), runner=make_runner(COSTS)[0], version_probe=probe_for())
+    record = report['samples']['baseline'][0]['cases'][0]
+    assert 'session_id' not in record and record['recall'] == 1
+    assert record['reply_chars'] == len(HIT) and (Path(report['replies_dir']) / record['reply_file']).read_text() == HIT
+
+
+def test_sc03_attempt_dirs_never_collide(tmp_path, monkeypatch):
+    '''SC-03: identical timestamps and pre-existing final or .partial dirs allocate a disambiguated fresh stamp.'''
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 29, 12, 0, 0, 7, tzinfo=tz)
+    monkeypatch.setattr(exp, 'datetime', Frozen)
+    first, second = (exp.make_attempt_dir(str(tmp_path), 'EXP-1') for _ in range(2))
+    os.replace(second[1], second[0])
+    third = exp.make_attempt_dir(str(tmp_path), 'EXP-1')
+    assert [os.path.basename(item[1]) for item in (first, second, third)] == [
+        '20261129T120000000007Z.partial', '20261129T120000000007Z-1.partial', '20261129T120000000007Z-2.partial']
+    assert all(os.path.isdir(item[1]) for item in (first, third)) and os.path.isdir(second[0])
+
+
+@pytest.mark.parametrize('mode', ['runner', 'drift'])
+def test_sc04_abort_keeps_partial_and_retry_is_collision_free(tmp_path, mode):
+    '''SC-04: an aborted run leaves its .partial untouched; the retry promotes a fresh stamp without mixing files.'''
+    root, spec_path = registered(tmp_path, scorer='anchor_v2')
+    before = ledger_file(root).read_bytes()
+    runner = es_runner(fail_after=2) if mode == 'runner' else es_runner()
+    probe = probe_for() if mode == 'runner' else probe_for([VERSION, 'other'])
+    with pytest.raises(exp.ExperimentError, match='RUNNER_FAILED' if mode == 'runner' else 'VERSION_DRIFT'):
+        exp.run_experiment(str(spec_path), str(root), runner=runner, version_probe=probe)
+    partials = list(replies_root(root).iterdir())
+    assert len(partials) == 1 and partials[0].name.endswith('.partial')
+    kept = {p.name: p.read_bytes() for p in partials[0].iterdir()}
+    assert sorted(kept) == (['baseline_rep1_C1.md', 'candidate_rep1_C1.md'] if mode == 'runner' else ['baseline_rep1_C1.md'])
+    assert all(data.decode('utf-8') == ES_REPLY for data in kept.values())
+    assert ledger_file(root).read_bytes() == before
+    assert not (replies_root(root).parent / 'EXP-1_results.json').exists()
+    report = exp.run_experiment(str(spec_path), str(root), runner=es_runner(), version_probe=probe_for())
+    assert Path(report['replies_dir']) != partials[0] and len(list(replies_root(root).iterdir())) == 2 and len(list(Path(report['replies_dir']).iterdir())) == 6
+    assert {p.name: p.read_bytes() for p in partials[0].iterdir()} == kept
+
+
+def test_sc01_default_runner_captures_session_id(monkeypatch, tmp_path):
+    '''SC-01: default_runner returns the reply plus a non-empty session_id and omits it otherwise.'''
+    stdout = json.dumps({'result': 'ok', 'session_id': 'abc-1', 'num_turns': 2})
+    monkeypatch.setattr(exp.hive_team, 'build_peer_prompt', lambda *args: 'p')
+    monkeypatch.setattr(exp.hive_team, 'build_claude_argv', lambda *args: ['claude'])
+    monkeypatch.setattr(exp.hive_team, 'peer_env', lambda *args: {})
+    monkeypatch.setattr(exp.hive_team, 'default_runner', lambda *args: (0, stdout, ''))
+    result = exp.default_runner('baseline', {}, 'brief', str(tmp_path))
+    assert result['reply'] == 'ok' and result['session_id'] == 'abc-1' and result['num_turns'] == 2
+

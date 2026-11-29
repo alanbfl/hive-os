@@ -76,3 +76,108 @@ def test_sc04_empty_rubric_sections_score_zero_without_raising(rubric):
     score = scoring.score_reply_against_rubric('src/cache.py:42 evict_entry is wrong', rubric)
     assert score == {'matched_defects': [], 'missed_defects': [], 'false_positive_decoys': [],
                      'recall': 0, 'false_positives': 0}
+
+
+V2 = 'anchor_v2'
+RUBRIC_V2 = {'defects': [
+    {'id': 'D1', 'file': 'src/cache.py', 'symbol': 'evict_entry', 'line_range': [35, 36], 'phrases': []},
+    {'id': 'D2', 'file': 'src/store.py', 'symbol': 'flush_all', 'line_range': [63, 64], 'phrases': [], 'case': 'C1'},
+    {'id': 'D3', 'file': 'ui/view.ts', 'symbol': 'render_row', 'line_range': [59, 60], 'phrases': [], 'case': 'C1'},
+    {'id': 'D4', 'file': 'src/pool.py', 'symbol': 'acquire_slot', 'line_range': [55, 55], 'phrases': [],
+     'case': 'C2'}],
+    'decoys': [{'id': 'X1', 'file': 'src/util.py', 'line_range': [10, 12], 'phrases': [], 'case': 'C1'},
+               {'id': 'X2', 'file': 'src/misc.py', 'line_range': [20, 21], 'phrases': [], 'case': 'C2'}]}
+D1_RUBRIC = {'defects': [
+    {'id': 'D1-0%d' % n, 'file': 'src/rounds.py', 'symbol': name, 'line_range': [n * 10, n * 10 + 1], 'phrases': []}
+    for n, name in enumerate(['fn_a', 'fn_b', 'fn_c', 'fn_d', 'can_run_round'], start=1)], 'decoys': []}
+OPUS = ('## Defects\n- src/rounds.py `fn_a` line 10 is wrong\n- src/rounds.py `fn_b` line 20 is broken\n'
+        '- src/rounds.py `fn_c` line 30 has a race\n%s\n- src/rounds.py `can_run_round` line 50 is correct\n'
+        '## Further findings\n- src/rounds.py `fn_d` line 40 leaks\nVERDICT: REVISE\n')
+
+
+def v2(reply, case_id=None, rubric=RUBRIC_V2):
+    return scoring.score_reply_against_rubric(reply, rubric, scorer=V2, case_id=case_id)
+
+
+def test_sc01_constants_and_accent_folding():
+    '''SC-01: scorer registry, default and NFKD folding.'''
+    assert scoring.SCORERS == ('anchor_v1', 'anchor_v2') and scoring.DEFAULT_SCORER == 'anchor_v1'
+    assert scoring.fold('l\u00ednea \u00f1and\u00fa') == 'linea nandu'
+
+
+def test_sc01_spanish_accented_and_bracketed_refs_match_with_case_scoping():
+    '''SC-01: 'l\u00ednea 35-36', 'diff 63-64, ts 59-60' match; C2-only defects drop out of missed under C1.'''
+    reply = ('En src/cache.py, evict_entry falla en l\u00ednea 35-36.\n'
+             'src/store.py flush_all: diff 63-64, y en view.ts render_row: ts 59-60.')
+    score = v2(reply, 'C1')
+    assert score['matched_defects'] == ['D1', 'D2', 'D3'] and score['missed_defects'] == []
+    assert score['recall'] == 3 and score['false_positives'] == 0
+    legacy = scoring.score_reply_against_rubric(reply, RUBRIC_V2)
+    assert legacy['matched_defects'] == []
+
+
+@pytest.mark.parametrize('ref', ['py 55', '[diff 59-60] py 55', '(py 53-54)', 'diff:55', 'l\u00ednea 55', 'line 55',
+                                 'lines 50 to 55', 'L55', 'tsx 56', 'yaml 55', 'file 55', 'l\u00edneas 54 a 56'])
+def test_sc01_widened_line_reference_grammar(ref):
+    '''SC-01: every v2 line-reference prefix and separator form lands inside the proximity window.'''
+    score = v2('src/pool.py acquire_slot %s' % ref, 'C2')
+    assert score['matched_defects'] == ['D4']
+
+
+def test_sc01_case_scoping_excludes_other_cases_from_defects_and_decoys():
+    '''SC-01: defects and decoys scope by case; case_id None applies every item.'''
+    assert v2('nothing', 'C1')['missed_defects'] == ['D1', 'D2', 'D3']
+    assert v2('nothing', 'C2')['missed_defects'] == ['D1', 'D4']
+    assert v2('nothing')['missed_defects'] == ['D1', 'D2', 'D3', 'D4']
+    util = 'src/util.py line 11 has a bug'
+    assert v2(util, 'C1')['false_positive_decoys'] == ['X1']
+    assert v2(util, 'C2')['false_positive_decoys'] == []
+    assert v2(util)['false_positive_decoys'] == ['X1']
+    assert scoring.score_reply_against_rubric(util, RUBRIC_V2, case_id='C2')['false_positive_decoys'] == []
+
+
+@pytest.mark.parametrize('heading', ['## Checked and found correct', '### Lo que est\u00e1 bien', '**Code I did not flag**',
+                                     '**Sin defectos:**', '## Not defects', '## C\u00f3digo correcto',
+                                     '###### No bugs', '## Verificado correcto'])
+def test_sc02_cleared_heading_variants_score_four_of_five(heading):
+    '''SC-02: can_run_round under a cleared heading scores 4/5 under v2 and 5/5 under legacy anchor_v1.'''
+    score = v2(OPUS % heading, rubric=D1_RUBRIC)
+    assert score['matched_defects'] == ['D1-01', 'D1-02', 'D1-03', 'D1-04'] and score['missed_defects'] == ['D1-05']
+    assert score['recall'] == 4
+    assert scoring.score_reply_against_rubric(OPUS % heading, D1_RUBRIC)['recall'] == 5
+
+
+def test_sc02_deeper_heading_stays_cleared_and_equal_level_resumes():
+    '''SC-02: a deeper heading remains inside the cleared section; an equal-level heading resumes scoring.'''
+    deeper = 'src/rounds.py line 10 is wrong\n## No defects\n### Detail\nsrc/rounds.py line 50 ok\n'
+    assert v2(deeper, rubric=D1_RUBRIC)['matched_defects'] == ['D1-01']
+    equal = deeper + '## Notes\nsrc/rounds.py can_run_round line 50 is wrong\n'
+    assert v2(equal, rubric=D1_RUBRIC)['matched_defects'] == ['D1-01', 'D1-05']
+    bold = '**Not flagged**\nsrc/rounds.py line 50\n**Hallazgos**\nsrc/rounds.py fn_b line 20 wrong\n'
+    assert v2(bold, rubric=D1_RUBRIC)['matched_defects'] == ['D1-02']
+
+
+def test_sc02_non_cleared_headings_and_english_legacy_cases_are_unchanged():
+    '''SC-02: v2 on the English legacy corpus matches v1; plain headings strip nothing.'''
+    for reply, matched, decoys in CASES:
+        score = scoring.score_reply_against_rubric(reply, RUBRIC, scorer=V2)
+        assert score['matched_defects'] == matched and score['false_positive_decoys'] == decoys
+    assert v2('## Findings\nsrc/pool.py acquire_slot py 55', 'C2')['matched_defects'] == ['D4']
+
+
+@pytest.mark.parametrize('reply, flagged', [('src/util.py l\u00ednea 11: hay un fallo grave', True),
+                                            ('src/util.py diff 11 es incorrecto', True),
+                                            ('src/util.py ts 11 tiene un defecto', True),
+                                            ('src/util.py l\u00ednea 11 formatea la salida', False),
+                                            ('src/util.py diff 90 es un error', False)])
+def test_sc03_bilingual_decoy_grammar_without_false_positives(reply, flagged):
+    '''SC-03: Spanish bug terms inside the decoy range flag under v2 only; widened refs alone never flag.'''
+    assert v2(reply, 'C1')['false_positive_decoys'] == (['X1'] if flagged else [])
+    assert scoring.score_reply_against_rubric(reply, RUBRIC_V2, case_id='C1')['false_positive_decoys'] == []
+
+
+@pytest.mark.parametrize('scorer', ['anchor_v3', '', None, 2])
+def test_sc04_unknown_scorer_raises_value_error(scorer):
+    '''SC-04: an unknown scorer fails closed with ValueError.'''
+    with pytest.raises(ValueError, match='unknown scorer'):
+        scoring.score_reply_against_rubric('x', RUBRIC, scorer=scorer)
