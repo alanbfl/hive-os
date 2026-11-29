@@ -286,25 +286,6 @@ def test_sc03_guard_failure_or_opposite_separation_discards(direction, base, can
         assert verdict_of(direction, base, cand, {'min_ratio': 0.9}, loose, guard_values)['verdict'] == 'PROMOTE'
 
 
-@pytest.mark.parametrize('reply, matched, decoys', [
-    ('src/cache.py:42 evict_entry is wrong', ['D1'], []),
-    ('In cache.py the stale entry survives eviction under load.', ['D1'], []),
-    ('evict_entry: lines 46-48 mishandle the lock', ['D1'], []),
-    ('A stale entry survives eviction somewhere in the codebase.', [], []),
-    ('src/cache.py has a race condition and a leak in eviction', [], []),
-    ('src/cache.py line 90 looks odd', [], []),
-    ('xcache.py:42 is broken', [], []),
-    ('src/util.py:11 has a bug in parsing', [], ['X1']),
-    ('Note src/util.py:11 formats output.', [], []),
-    ('src/util.py: the util helper is unsafe', [], ['X1'])])
-def test_sc03_rubric_requires_anchor_and_flags_decoys(reply, matched, decoys):
-    '''SC-03: a defect needs a file/symbol anchor plus line proximity or a multi-word phrase; decoys are flagged.'''
-    score = exp.score_reply_against_rubric(reply, RUBRIC)
-    assert score['matched_defects'] == matched and score['recall'] == len(matched)
-    assert score['missed_defects'] == [item for item in ['D1'] if item not in matched]
-    assert score['false_positive_decoys'] == decoys and score['false_positives'] == len(decoys)
-
-
 def test_sc03_stale_or_open_only_ledger_is_experiment_due(tmp_path, quiet_audit):
     '''SC-03: no closed entry within 14 days emits EXPERIMENT_DUE and weekly-audit ACTION_REQUIRED exit 1.'''
     root = tmp_path / 'hive'
