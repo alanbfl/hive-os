@@ -19,7 +19,9 @@ import time
 
 import hive_doctor
 import hive_eval_cases as cases
+import hive_eval_experiment as experiments
 import hive_retro
+import hive_team
 
 TOOL = 'hive_eval.py'
 DIAG = '%s:%d:%d: [%s] %s'
@@ -34,6 +36,7 @@ ABLATION_VERDICTS = {'PRUNE_FOSSIL': 'PRUNE_TO_FOSSIL_MARKERS'}
 ENRICHER = 'l1_order_enricher'
 STAMP_REL = os.path.join('.scratchpad', 'last_weekly_audit.json')
 RETRO_WINDOW_DAYS = 14
+META_KEYS = ('total_cost_usd', 'num_turns', 'usage')
 
 
 class EvalError(Exception):
@@ -65,8 +68,9 @@ def weekly_audit(root, home, db_path=None, since_days=RETRO_WINDOW_DAYS):
     findings = list(doctor['findings']) + [
         diag('hive_retro.py', 'PROMOTE', 'kind=%s count=%d signature=%s' % (item['kind'], item['count'],
                                                                            item['signature'])) for item in recurring]
-    findings += drift + prompts['over_budget']
-    healthy = doctor['verdict'] == 'PASS' and not recurring and not drift and not prompts['over_budget']
+    due = experiments.check_experiment_freshness(root)
+    findings += drift + prompts['over_budget'] + due
+    healthy = doctor['verdict'] == 'PASS' and not recurring and not drift and not prompts['over_budget'] and not due
     return {'verdict': 'NO_OP_HEALTHY' if healthy else 'ACTION_REQUIRED', 'exit_code': 0 if healthy else 1,
             'root': root, 'home': home, 'db': db,
             'doctor': {'verdict': doctor['verdict'], 'score': doctor['score'], 'findings': len(doctor['findings'])},
@@ -78,7 +82,7 @@ def weekly_audit(root, home, db_path=None, since_days=RETRO_WINDOW_DAYS):
             'prompt_budget': {'total_lines': prompts['total_lines'], 'over_budget': prompts['over_budget'],
                               'fossil_markers': len(prompts['fossil_markers']),
                               'gated_duplicates': len(prompts['gated_duplicates'])},
-            'findings': findings, 'stamp_path': None}
+            'experiment_due': due, 'findings': findings, 'stamp_path': None}
 
 
 def write_stamp(report):
@@ -109,17 +113,27 @@ def sandbox_env(sandbox, home):
 
 
 def claude_runner(case, workdir, model, env, timeout):
-    """Default live runner: one non-interactive claude -p session confined to workdir."""
+    """Default live runner: one non-interactive claude -p JSON session confined to workdir; captures cost/turns."""
     claude = shutil.which('claude')
     if claude is None:
         raise OSError('claude CLI not found on PATH')
-    proc = subprocess.run([claude, '-p', case['prompt'], '--model', model, '--permission-mode', 'acceptEdits'],
+    proc = subprocess.run([claude, '-p', case['prompt'], '--output-format', 'json', '--model', model,
+                           '--permission-mode', 'acceptEdits'],
                           cwd=workdir, env=env, capture_output=True, text=True, timeout=timeout)
-    return {'exit_code': proc.returncode}
+    result: dict = {'exit_code': proc.returncode}
+    result.update(hive_team.parse_reply_meta(proc.stdout or ''))
+    return result
+
+
+def runner_meta(result):
+    """Optional total_cost_usd, num_turns and usage a runner returned, with type-checked values only."""
+    kinds = {'total_cost_usd': (int, float), 'num_turns': int, 'usage': dict}
+    return {key: result[key] for key in META_KEYS
+            if isinstance(result.get(key), kinds[key]) and not isinstance(result[key], bool)}
 
 
 def run_case(case, base, mode, model, ctx, runner, timeout):
-    started = time.monotonic()
+    started, meta = time.monotonic(), {}
     if mode == 'dry-run':
         golden, broken = os.path.join(base, 'golden'), os.path.join(base, 'broken')
         cases.write_files(golden, case['golden'])
@@ -129,17 +143,31 @@ def run_case(case, base, mode, model, ctx, runner, timeout):
         passed, detail = golden_ok and not control_ok, 'golden: %s; control: %s' % (golden_detail, control_detail)
     else:
         os.makedirs(base)
-        exit_code = int(runner(case, base, model, ctx['env'], timeout).get('exit_code', 1))
+        result = runner(case, base, model, ctx['env'], timeout)
+        exit_code, meta = int(result.get('exit_code', 1)), runner_meta(result)
         if exit_code != 0:
             raise RuntimeError('runner exited %d on %s' % (exit_code, case['id']))
         passed, detail = cases.verify_case(case, base, ctx)
-    return {'id': case['id'], 'name': case['name'], 'passed': passed, 'detail': cases.ascii_text(detail),
-            'duration_sec': round(time.monotonic() - started, 3)}
+    return dict({'id': case['id'], 'name': case['name'], 'passed': passed, 'detail': cases.ascii_text(detail),
+                 'duration_sec': round(time.monotonic() - started, 3)}, **meta)
+
+
+def positive_repeats(raw):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 0
+    if isinstance(raw, (bool, float)) or value < 1:
+        raise ValueError('--repeats must be a positive integer, got %r' % (raw,))
+    return value
 
 
 def run_benchmark(mode='dry-run', model=DEFAULT_MODEL, case_spec=None, home=cases.HOME, runner=None,
-                  timeout=LIVE_TIMEOUT):
-    """Score the selected Golden Eval cases in a temporary sandbox that is always removed afterwards."""
+                  timeout=LIVE_TIMEOUT, repeats=1):
+    """Score the selected Golden Eval cases in a temporary sandbox; repeats > 1 aggregates independent runs."""
+    repeats = positive_repeats(repeats)
+    if repeats > 1:
+        return repeat_benchmark(repeats, mode, model, case_spec, home, runner, timeout)
     selected = cases.select_cases(case_spec)
     sandbox = tempfile.mkdtemp()
     started, results, abort = time.monotonic(), [], None
@@ -162,6 +190,30 @@ def run_benchmark(mode='dry-run', model=DEFAULT_MODEL, case_spec=None, home=case
             'duration_sec': round(time.monotonic() - started, 3), 'abort_reason': abort,
             'sandbox': sandbox, 'sandbox_cleaned': not os.path.exists(sandbox),
             'telemetry_db': os.path.join(sandbox, 'hive_telemetry.db')}
+
+
+def repeat_benchmark(repeats, mode, model, case_spec, home, runner, timeout):
+    """Run the benchmark repeats times (stopping at the first abort); report cost, turns and duration spread."""
+    runs = []
+    for _ in range(repeats):
+        runs.append(run_benchmark(mode, model, case_spec, home, runner, timeout))
+        if runs[-1]['verdict'] == 'ABORT_FAILURE':
+            break
+    verdicts = {item['verdict'] for item in runs}
+    verdict = 'ABORT_FAILURE' if 'ABORT_FAILURE' in verdicts else ('PASS' if verdicts == {'PASS'} else 'FAIL')
+    durations = [item['duration_sec'] for item in runs]
+    flat = [dict(item, repeat=index + 1) for index, run in enumerate(runs) for item in run['cases']]
+    return {'verdict': verdict, 'exit_code': {'PASS': 0, 'FAIL': 1}.get(verdict, 2), 'mode': mode, 'model': model,
+            'repeats': repeats, 'repeat_runs': runs, 'cases': flat, 'total': sum(item['total'] for item in runs),
+            'passed': sum(item['passed'] for item in runs),
+            'pass_rate': round(sum(item['pass_rate'] for item in runs) / len(runs), 4),
+            'rollback_rate': round(sum(item['rollback_rate'] for item in runs) / len(runs), 4),
+            'total_cost_usd': round(sum(item.get('total_cost_usd', 0.0) for item in flat), 6),
+            'num_turns': sum(item.get('num_turns', 0) for item in flat),
+            'duration_sec': round(sum(durations) / len(durations), 3), 'duration_sec_min': min(durations),
+            'duration_sec_max': max(durations),
+            'abort_reason': next((item['abort_reason'] for item in runs if item['abort_reason']), None),
+            'sandbox_cleaned': all(item['sandbox_cleaned'] for item in runs)}
 
 
 def load_scorecard(path, keys):
@@ -271,6 +323,7 @@ def build_parser():
     bench.add_argument('--cases', default=None, help='comma list of EV-XX IDs (default all)')
     bench.add_argument('--home', default=cases.HOME)
     bench.add_argument('--out', default=None, help='write the scorecard JSON to this path')
+    bench.add_argument('--repeats', default='1', help='positive number of repeated benchmark runs (default 1)')
     compare = commands.add_parser('compare', help='A/B promotion gate over two scorecards')
     compare.add_argument('--baseline', required=True)
     compare.add_argument('--candidate', required=True)
@@ -282,7 +335,13 @@ def build_parser():
     abl.add_argument('--strip-pattern', default=None, dest='strip_pattern')
     abl.add_argument('--baseline', default=None)
     abl.add_argument('--candidate', default=None)
-    for sub in (weekly, bench, compare, abl):
+    exp = commands.add_parser('experiment', help='pre-registered measured experiments')
+    exp.add_argument('action', choices=('register', 'run', 'evaluate', 'close'))
+    for flag in ('--spec', '--root', '--results', '--lesson', '--lesson-project', '--lesson-topic'):
+        exp.add_argument(flag, required=flag == '--spec',
+                         default={'--root': DEFAULT_ROOT, '--lesson-project': 'GLOBAL'}.get(flag))
+    exp.add_argument('--promote-lesson', action='store_true', dest='promote_lesson')
+    for sub in (weekly, bench, compare, abl, exp):
         sub.add_argument('--json', action='store_true', dest='as_json')
     return parser
 
@@ -299,7 +358,7 @@ def dispatch(args):
         return report
     if args.command == 'benchmark':
         try:
-            report = run_benchmark(args.mode, args.model, args.cases, args.home)
+            report = run_benchmark(args.mode, args.model, args.cases, args.home, repeats=args.repeats)
         except ValueError as exc:
             raise EvalError(TOOL, str(exc)) from exc
         if args.out:
@@ -308,14 +367,33 @@ def dispatch(args):
         return report
     if args.command == 'compare':
         return compare_files(args.baseline, args.candidate, args.min_speedup, args.ablation)
+    if args.command == 'experiment':
+        return experiment_action(args)
     return ablation(args.home, args.candidate_file, args.strip_pattern, args.baseline, args.candidate)
+
+
+def experiment_action(args):
+    """Dispatch experiment register, run, evaluate and close to the hive_eval_experiment brick."""
+    if args.action == 'register':
+        return experiments.register_experiment(args.spec, args.root)
+    if args.action == 'run':
+        return experiments.run_experiment(args.spec, args.root, results_out=args.results)
+    if not args.results:
+        raise EvalError(args.spec, 'RESULTS_REQUIRED: experiment %s needs --results' % args.action)
+    if args.action == 'evaluate':
+        spec, digest, evaluation = experiments.evaluate_results(args.spec, args.results, args.root)
+        return {'verdict': evaluation['verdict'], 'exit_code': 0, 'id': spec['id'], 'sha256': digest,
+                'evaluation': evaluation, 'experiment': 'id=%s %s' % (spec['id'], evaluation['reason'])}
+    return experiments.close_experiment(args.spec, args.results, args.lesson, args.root, args.promote_lesson,
+                                        args.lesson_project, args.lesson_topic)
 
 
 def format_text(report):
     lines = list(report.get('findings', []))
     lines += ['%s %s passed=%s %s' % (item['id'], item['name'], item['passed'], item['detail'])
               for item in report.get('cases', [])]
-    keys = ('pass_rate', 'rollback_rate', 'speedup', 'lines_removed', 'abort_reason')
+    keys = ('pass_rate', 'rollback_rate', 'repeats', 'total_cost_usd', 'speedup', 'lines_removed', 'experiment',
+            'abort_reason')
     summary = ' '.join('%s=%s' % (key, report[key]) for key in keys if report.get(key) is not None)
     lines.append(diag(TOOL, report['verdict'], summary or 'exit_code=%d' % report['exit_code']))
     return cases.ascii_text('\n'.join(lines))
@@ -325,7 +403,7 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         report = dispatch(args)
-    except EvalError as exc:
+    except (EvalError, experiments.ExperimentError) as exc:
         sys.stderr.write(diag(exc.path, 'ERROR', str(exc)) + '\n')
         return 2
     sys.stdout.write((json.dumps(report, indent=2) if args.as_json else format_text(report)) + '\n')
