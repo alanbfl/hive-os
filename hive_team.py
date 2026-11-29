@@ -38,7 +38,8 @@ SESSION_RELATIVE = Path('.scratchpad') / 'team_session.json'
 REPLY_RELATIVE = Path('.scratchpad') / 'peer_reply.md'
 MODES = ('collaborative', 'autonomous')
 MODELS = ('opus', 'sonnet', 'fable')
-DEFAULT_MODEL = 'opus'
+READ_ONLY_MODEL, EDIT_MODEL = 'sonnet', 'opus'
+DEFAULT_MODEL = READ_ONLY_MODEL
 DEFAULT_MAX_ROUNDS, DEAD_LOOP_LIMIT, DEBATE_LOG_LIMIT = 6, 3, 50
 STATUS_ACTIVE, STATUS_STOPPED = 'ACTIVE', 'STOPPED'
 STATUS_LIMIT, STATUS_DEAD_LOOP, STATUS_MERGED = 'PAUSED_LIMIT', 'PAUSED_DEAD_LOOP', 'MERGED'
@@ -283,7 +284,7 @@ def pause(workspace: Path, state: dict, status: str, code: int) -> Tuple[int, di
     return code, {'verdict': status, 'exit_code': code, 'status': status, 'round': state.get('current_round'),
                   'max_rounds': state.get('max_rounds')}
 
-def discuss_peer(workspace: str, brief_path: str, model: str = DEFAULT_MODEL, allow_edits: bool = False,
+def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, allow_edits: bool = False,
                  new_session: bool = False, arbiter_files: Optional[Sequence[str]] = None,
                  runner: Optional[Runner] = None, arbiter: Optional[Arbiter] = None,
                  live_root: Optional[Path] = None, kind: str = 'behavioral', checkpoint: bool = False,
@@ -291,6 +292,7 @@ def discuss_peer(workspace: str, brief_path: str, model: str = DEFAULT_MODEL, al
     '''Runs one peer debate round; returns (exit code, result summary). An edit round enforces the Test-Count
     Ratchet against HEAD, commits a green round with checkpoint and reverts a failed round only with tcr.'''
     root = require_workspace(workspace)
+    model = (EDIT_MODEL if allow_edits else READ_ONLY_MODEL) if model is None else model
     if model not in MODELS or kind not in CHANGE_KINDS:
         raise TeamError('invalid model %r or kind %r: choose %s and %s' % (model, kind, '|'.join(MODELS),
                                                                           '|'.join(CHANGE_KINDS)))
@@ -327,7 +329,7 @@ def discuss_peer(workspace: str, brief_path: str, model: str = DEFAULT_MODEL, al
     state['claude_session_id'] = session_id or state.get('claude_session_id')
     state['branch'] = branch
     entry = {'round': state['current_round'], 'verdict': verdict, 'allow_edits': allow_edits, 'kind': kind,
-             'at': now_iso(), 'summary': ' '.join(text.split())[:SUMMARY_CHARS]}
+             'model': model, 'at': now_iso(), 'summary': ' '.join(text.split())[:SUMMARY_CHARS]}
     entry.update({'allow_test_deletion': True} if allow_test_deletion else {})
     state['debate_log'] = (list(state.get('debate_log') or []) + [entry])[-DEBATE_LOG_LIMIT:]
     arbiter_verdict, arbiter_findings = None, []
@@ -353,7 +355,7 @@ def discuss_peer(workspace: str, brief_path: str, model: str = DEFAULT_MODEL, al
                        'round': state['current_round'], 'max_rounds': state['max_rounds'],
                        'session_id': state['claude_session_id'], 'reply_path': str(reply), 'arbiter': arbiter_verdict,
                        'consecutive_same_errors': state['consecutive_same_errors'],
-                       'arbiter_findings': arbiter_findings, 'kind': kind, 'checkpoint_commit': commit_sha,
+                       'arbiter_findings': arbiter_findings, 'kind': kind, 'model': model, 'checkpoint_commit': commit_sha,
                        'tcr_reverted': failed_diff is not None, 'failed_diff_path': failed_diff, **review}
 
 class TeamParser(argparse.ArgumentParser):
@@ -382,7 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_command(actions, 'stop').add_argument('--reason', default=None)
     discuss = add_command(sub, 'discuss')
     discuss.add_argument('--brief', required=True)
-    discuss.add_argument('--model', choices=MODELS, default=DEFAULT_MODEL)
+    discuss.add_argument('--model', choices=MODELS, default=None)
     discuss.add_argument('--arbiter-files', nargs='+', default=None)
     discuss.add_argument('--kind', choices=CHANGE_KINDS, default='behavioral')
     for flag in ('--allow-edits', '--new-session', '--checkpoint', '--tcr', '--allow-test-deletion'):
@@ -397,7 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def summary_line(result: dict) -> str:
     keys = ('verdict', 'branch', 'base_branch', 'action', 'mode', 'status', 'current_round', 'round', 'max_rounds',
-            'arbiter', 'suite', 'peer_review', 'merged')
+            'model', 'arbiter', 'suite', 'peer_review', 'merged')
     return 'HIVE TEAM ' + ' '.join('%s=%s' % (key, result[key]) for key in keys if result.get(key) is not None)
 
 def run(args: argparse.Namespace) -> Tuple[int, dict]:
