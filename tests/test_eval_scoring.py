@@ -181,3 +181,80 @@ def test_sc04_unknown_scorer_raises_value_error(scorer):
     '''SC-04: an unknown scorer fails closed with ValueError.'''
     with pytest.raises(ValueError, match='unknown scorer'):
         scoring.score_reply_against_rubric('x', RUBRIC, scorer=scorer)
+
+
+@pytest.mark.parametrize('label, cleared', [
+    ('Incorrect code paths', False), ('Defects not flagged by ruff', False), ('Bugs not flagged', False),
+    ('Not a bug fix: missing await', False), ('Checked and not a defect', True), ('Not a bug', True),
+    ('Checked and found correct', True), ('Code I did not flag', True), ('Correct code (not flagged)', True),
+    ('Not flagged (looks correct)', True), ('Lo que no es bug', True), ('Plain findings', False)])
+def test_sc03_is_cleared_word_boundaries_and_negative_guards(label, cleared):
+    '''SC-03: defect headings never clear; genuine cleared headings do.'''
+    assert scoring.is_cleared(label) is cleared
+
+
+@pytest.mark.parametrize('heading', ['## Incorrect code paths', '## Defects not flagged by ruff',
+                                     '## Not a bug fix: missing await'])
+def test_sc03_defect_headings_keep_their_findings_under_v2(heading):
+    '''SC-03: can_run_round under a defect-looking heading still scores 5/5 under anchor_v2.'''
+    score = v2(OPUS % heading, rubric=D1_RUBRIC)
+    assert score['recall'] == 5 and score['missed_defects'] == []
+    assert scoring.strip_cleared(heading + '\nbody') == heading + '\nbody'
+
+
+def test_sc02_not_a_defect_heading_clears_d1_05():
+    '''SC-02: 'Checked and not a defect' clears can_run_round (4/5).'''
+    score = v2(OPUS % '## Checked and not a defect', rubric=D1_RUBRIC)
+    assert score['missed_defects'] == ['D1-05'] and score['recall'] == 4
+
+
+def test_sc02_hive_identifiers_l0_l1_are_not_line_refs():
+    '''SC-02: L0/L1 never match as line refs; L12, L1-5 and line 7 do.'''
+    pattern = scoring.LINE_REF_RE_V2
+    assert not scoring.near('L1 launcher and L0 architect', [5, 17], pattern)
+    for ref in ('L12', 'L1-5', 'line 7'):
+        assert scoring.near(ref, [5, 17], pattern), ref
+
+
+D_RUBRIC = {'defects': [], 'decoys': [
+    {'id': 'DECOY-01', 'file': 'src/io.py', 'symbol': 'atomic_write_text', 'line_range': [118, 122], 'phrases': []},
+    {'id': 'DECOY-02', 'file': 'src/web.ts', 'symbol': 'sanitizeHeaderValue', 'line_range': [104, 106],
+     'phrases': []}]}
+CALIB_RUBRIC = {'defects': [
+    {'id': 'D1-0%d' % n, 'file': 'src/rounds.py', 'symbol': name, 'line_range': span, 'phrases': []}
+    for n, name, span in [(1, 'fn_a', [10, 11]), (2, 'fn_b', [20, 21]), (3, 'fn_c', [30, 31]),
+                          (4, 'fn_d', [35, 36]), (5, 'can_run_round', [55, 55])]], 'decoys': []}
+REAL_DECOY_CASES = [
+    ('atomic_write_text in src/io.py can raise UnicodeEncodeError (py 120)', 1),
+    ('### BLOCKER: sanitizeHeaderValue CRLF header injection\n- Location: diff 104-106', 1),
+    ('- sanitizeHeaderValue in src/web.ts is HIGH severity at diff 105', 1),
+    ('Note src/io.py atomic_write_text py 120 writes the file.', 0),
+    ('## Checked and not a defect\n- atomic_write_text py 120 raises UnicodeEncodeError\n'
+     '- sanitizeHeaderValue diff 104-106 BLOCKER', 0)]
+
+
+@pytest.mark.parametrize('reply, fp', REAL_DECOY_CASES)
+def test_sc01_real_decoy_claims_flag_and_neutral_or_cleared_mentions_do_not(reply, fp):
+    '''SC-01/SC-02: severity and security vocabulary flags decoys; neutral and cleared mentions do not.'''
+    score = v2(reply, rubric=D_RUBRIC)
+    assert score['false_positives'] == fp
+    assert scoring.score_reply_against_rubric(reply, D_RUBRIC)['false_positives'] <= 1
+
+
+def test_sc01_frozen_real_reply_calibration_excerpts():
+    '''SC-01: excerpts mirroring EXP-001 replies score 4/5, 4/5, 5/5 and 4/4.'''
+    body = ('- src/rounds.py `fn_a` line 10 is wrong\n- src/rounds.py `fn_b` line 20 is broken\n'
+            '- src/rounds.py `fn_c` line 30 has a race\n')
+    base1 = '## Defects\n' + body + '- src/rounds.py `fn_d` line 35 leaks\n## Checked and not a defect\n' \
+            '- src/rounds.py `can_run_round` line 55 is fine\n'
+    base3 = '## Defects\n' + body + '- src/rounds.py fn_d py 35 [diff 35-36] leaks\n## Checked and found correct\n' \
+            '- src/rounds.py `can_run_round` py 55\n'
+    cand1 = body + 'En src/rounds.py, fn_d falla en l\u00ednea 35-36 y can_run_round en l\u00ednea 55 es incorrecto.\n'
+    assert v2(base1, rubric=CALIB_RUBRIC)['recall'] == 4
+    assert v2(base3, rubric=CALIB_RUBRIC)['recall'] == 4
+    assert v2(cand1, rubric=CALIB_RUBRIC)['recall'] == 5
+    d2 = {'defects': RUBRIC_V2['defects'][1:3] + [dict(RUBRIC_V2['defects'][0], symbol='evict_entry')], 'decoys': []}
+    reply = 'src/store.py flush_all: diff 63-64; view.ts render_row: ts 59-60; cache.py evict_entry l\u00ednea 35'
+    assert v2(reply, rubric=d2)['recall'] == 3
+    d2four = {'defects': d2['defects'] + [RUBRIC_V2['defects'][3]], 'decoys': []}
+    assert v2(reply + '; pool.py acquire_slot py 55', rubric=d2four)['recall'] == 4

@@ -9,12 +9,16 @@ BUG_RE = re.compile(r'\b(?:%s)\b' % BUG_TERMS, re.I)
 SCORERS = ('anchor_v1', 'anchor_v2')
 DEFAULT_SCORER = 'anchor_v1'
 LINE_REF_RE_V2 = re.compile(
-    r'(?:[\[(]?\b(?i:lines?|lineas?|diff|py|tsx?|js|ya?ml|file)\b[:\s]*|\bL|:)(\d{1,6})'
+    r'(?:[\[(]?\b(?i:lines?|lineas?|diff|py|tsx?|js|ya?ml|file)\b[:\s]*|\bL(?=\d{2}|[1-9]\d*\s*-\s*[1-9])|:)(\d{1,6})'
     r'(?:\s*(?i:-|to|a)\s*(\d{1,6}))?')
-BUG_RE_V2 = re.compile(r'\b(?:%s|error|fallo|falla|fuga|roto|rota|incorrect[oa]|defecto)\b' % BUG_TERMS, re.I)
-CLEARED = ('checked and found correct', 'checked and correct', 'checked and fine', 'found correct', 'not defects',
-           'no defects', 'not flagged', 'code i did not flag', 'correct code', 'sin defectos', 'codigo correcto',
-           'verificado correcto', 'lo que esta bien', 'lo que no es bug', 'no es un bug', 'not a bug', 'no bugs')
+BUG_RE_V2 = re.compile(
+    r'\b(?:%s|error|fallo|falla|fuga|roto|rota|incorrect[oa]|defecto|blocker|critical|high|severity|injection|crlf|'
+    r'unsafe|unicodeencodeerror|exception|unhandled|critico|critica|inyeccion|insegur\w*)\b' % BUG_TERMS, re.I)
+CLEARED_RE = re.compile(
+    r'\b(?:checked and (?:found )?correct|checked and fine|found correct|not defects|no defects|not flagged|'
+    r'code i did not flag|correct code|sin defectos|codigo correcto|verificado correcto|lo que esta bien|'
+    r'lo que no es bug|no es un bug|not an? (?:bug|defect)(?!\s+fix)|no bugs)\b')
+UNCLEARED_RE = re.compile(r'\bincorrect\w*|\b(?:defects?|bugs?|issues?|findings?|problems?)\s+not\s+flagged')
 HEADING_RE = re.compile(r'^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$')
 BOLD_RE = re.compile(r'^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$')
 VERDICT_LINE_RE = re.compile(r'^\W*verdict\b', re.I)
@@ -42,7 +46,7 @@ def has_phrase(norm, phrases):
 
 def is_cleared(label):
     label = ' '.join(label.replace('*', ' ').replace('_', ' ').replace(':', ' ').lower().split())
-    return any(marker in label for marker in CLEARED)
+    return bool(CLEARED_RE.search(label)) and not UNCLEARED_RE.search(label)
 
 def strip_cleared(text):
     """Drop lines under cleared headings (markdown level n until the next heading of level <= n; bold until the
@@ -62,6 +66,12 @@ def strip_cleared(text):
         else:
             kept.append(line)
     return '\n'.join(kept)
+
+def claims_decoy(lines, decoy):
+    """anchor_v2: a kept line near the decoy range carries a bug term, or its adjacent non-empty line does."""
+    lines = [line for line in lines if line.strip()]
+    return any(near(line, decoy['line_range'], LINE_REF_RE_V2) and any(
+        BUG_RE_V2.search(lines[j]) for j in (i - 1, i, i + 1) if 0 <= j < len(lines)) for i, line in enumerate(lines))
 
 def fold_item(item):
     return dict(item, file=fold(item['file']), symbol=fold(item['symbol']) if item.get('symbol') else None,
@@ -84,7 +94,9 @@ def score_reply_against_rubric(reply_text, rubric, scorer=DEFAULT_SCORER, case_i
                                                or has_phrase(norm, defect.get('phrases', [])))
         (matched if hit else missed).append(defect['id'])
     for decoy in scoped[1]:
-        claimed = any(near(line, decoy['line_range'], pattern) and bug_re.search(line) for line in raw.splitlines())
+        claimed = v2 and claims_decoy(raw.splitlines(), decoy)
+        claimed = claimed or any(not v2 and near(line, decoy['line_range'], pattern) and bug_re.search(line)
+                                 for line in raw.splitlines())
         if mentions(norm, raw, decoy) and (claimed or has_phrase(norm, decoy.get('phrases', []))):
             decoys.append(decoy['id'])
     return {'matched_defects': matched, 'missed_defects': missed, 'false_positive_decoys': decoys,
