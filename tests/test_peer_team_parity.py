@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import hive_doctor
+import hive_order_hash
 import hive_enforcer
 import hive_peer_mode as hpm
 import hive_recall
@@ -81,7 +82,7 @@ def record_fresh_review(repo):
         handle.write('.scratchpad/\n')
     state = hive_team.load_session(str(repo)) or hive_team.new_state('collaborative', 'team/review', 6)
     state['debate_log'] = list(state.get('debate_log') or []) + [
-        {'round': 1, 'verdict': 'AGREE', 'reviewed_tree': git(repo, 'rev-parse', 'HEAD^{tree}')}]
+        {'round': 1, 'verdict': 'AGREE', 'allow_edits': False, 'reviewed_tree': git(repo, 'rev-parse', 'HEAD^{tree}')}]
     hive_team.save_session(str(repo), state)
 
 def team_cmd(*args):
@@ -386,10 +387,11 @@ def test_sc01_launcher_denied_for_product_code_orders(repo, monkeypatch, target)
 @pytest.mark.parametrize('kind', ('os_gemini', 'os_claude', 'hive_scripts', 'tier1', 'governance', 'remote', 'none',
                                   'no_targets'))
 def test_sc02_permitted_launches_keep_hitl_force_ask(repo, monkeypatch, kind):
-    '''SC-02: OS, Tier-1, Mode 1 governance, <remote_rollback> and order-less launches pass to HITL force_ask.'''
+    '''SC-02: OS, Tier-1, Mode 1 governance, peer-approved <remote_rollback> and order-less launches pass to HITL
+    force_ask.'''
     rollback = '<remote_rollback>\nSTRATEGY: AUTO_SNAPSHOT\nROLLBACK_CMD: restore\n</remote_rollback>\n'
     orders = {
-        'os_gemini': order_text(HOME / '.gemini' / 'antigravity' / 'hive_enforcer.py', repo / 'src' / 'app.py'),
+        'os_gemini': order_text(HOME / '.gemini' / 'antigravity' / 'hive_enforcer.py'),
         'os_claude': order_text(HOME / '.claude' / 'rules' / 'core.md'),
         'hive_scripts': order_text(Path(hpm.HIVE_SCRIPTS_DIR) / 'hive_team.py'),
         'tier1': order_text(repo / 'docker-compose.yml'),
@@ -398,6 +400,10 @@ def test_sc02_permitted_launches_keep_hitl_force_ask(repo, monkeypatch, kind):
         'remote': order_text(repo / 'src' / 'app.py', rollback=rollback),
         'none': None,
         'no_targets': '<task>\nEXECUTE: x\n</task>\n'}[kind]
+    if kind == 'remote':
+        hive_team.save_session(str(repo), dict(hive_team.new_state('collaborative', 'main', 6), debate_log=[
+            {'round': 1, 'verdict': 'AGREE', 'allow_edits': False, 'at': hive_team.now_iso(),
+             'order_sha256': hive_order_hash.order_sha256(orders)}]))
     assert_hitl(launch(repo, monkeypatch, orders))
     if orders is not None:
         assert hpm.legacy_launcher_violation(str(repo)) is None
@@ -416,10 +422,10 @@ def test_sc02_recall_silent_on_team_branch_and_system_workspaces(repo, tmp_path)
     assert hive_recall.main_branch_directive(hive_recall.HIVE_ROOT_DIR, 'main') is None
     assert hive_recall.main_branch_directive(str(repo), 'team/quiet') is None
 
-@pytest.mark.parametrize('kind, allowed', (('product_and_governance', False), ('product_and_os', True),
+@pytest.mark.parametrize('kind, allowed', (('product_and_governance', False), ('product_and_os', False),
                                            ('blank_rollback', False)))
-def test_sc03_mixed_targets_denied_unless_os_target(repo, monkeypatch, kind, allowed):
-    '''SC-03: mixed product targets are denied unless an OS/Tier-1 target is present; a blank rollback is no exemption.'''
+def test_sc03_mixed_targets_denied_even_with_os_target(repo, monkeypatch, kind, allowed):
+    '''SC-03: mixed product targets are denied, even beside an OS/Tier-1 target; a blank rollback is no exemption.'''
     product = repo / 'src' / 'app.py'
     orders = {'product_and_governance': order_text(repo / 'TASKS.md', product),
               'product_and_os': order_text(product, Path(hpm.HIVE_SCRIPTS_DIR) / 'hive_arbiter.py'),

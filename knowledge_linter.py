@@ -10,10 +10,10 @@ import os
 import re
 import sys
 from dataclasses import asdict, dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 Block = List[str]
-Report = Dict[str, object]
+Report = Dict[str, Any]
 
 STATUS_HEADING = '## Current Status'
 CONTRADICTION_TEXT = 'lacks the hive dual-agent governance layer'
@@ -104,7 +104,7 @@ def md_names(folder: str) -> List[str]:
 
 def check_agents_md(workspace: str) -> List[Finding]:
     """Validate the root AGENTS.md map: present once governance exists, pure ASCII, LF only,
-    under 4096 bytes, no YAML frontmatter, and every local .claude/rules/<name>.md link on disk."""
+    under 4096 bytes, no YAML frontmatter, every local .claude/rules/<name>.md link on disk, and Peer Team markers."""
     path = os.path.join(workspace, AGENTS_FILE)
     rules = os.path.join(workspace, '.claude', 'rules')
     if not os.path.isfile(path):
@@ -127,7 +127,17 @@ def check_agents_md(workspace: str) -> List[Finding]:
             if not os.path.isfile(os.path.join(rules, match.group(1))):
                 findings.append(Finding(path, line_no, match.start() + 1, 'DEAD_REF',
                                         'referenced rule does not exist: .claude/rules/' + match.group(1)))
+    findings.extend(missing_peer_team(path, data.decode('ascii', 'replace').lower()))
     return findings
+
+
+PEER_TEAM_MARKERS = ('hive_team.py', 'team/*')
+
+
+def missing_peer_team(path: str, corpus: str) -> List[Finding]:
+    """Flag every Peer Team governance marker absent from a lowercase governance corpus."""
+    return [Finding(path, 1, 1, 'PROTOCOL_DRIFT', 'missing required Peer Team reference: ' + marker)
+            for marker in PEER_TEAM_MARKERS if marker not in corpus]
 
 
 def status_bounds(lines: List[str]) -> Optional[Tuple[int, int]]:
@@ -260,7 +270,7 @@ SESSION_ARTIFACTS = ('l1_orders.txt', 'l1_response.md')
 
 
 def check_claude_protocol(claude_path: str) -> List[Finding]:
-    """Flag Variant D envelopes, obsolete order flow markers and missing session artifacts."""
+    """Flag Variant D envelopes, obsolete order flow markers, missing session artifacts and Peer Team markers."""
     if not os.path.isfile(claude_path):
         return []
     lines = read_lines(claude_path)
@@ -280,6 +290,7 @@ def check_claude_protocol(claude_path: str) -> List[Finding]:
         if name not in corpus:
             findings.append(Finding(claude_path, 1, 1, 'PROTOCOL_DRIFT',
                                     'missing required session artifact reference: ' + name))
+    findings.extend(missing_peer_team(claude_path, corpus))
     return findings
 
 
@@ -356,13 +367,14 @@ def run_lint(workspace: str, max_status_bullets: int, as_json: bool) -> int:
     if max_status_bullets < 0:
         return usage_error(workspace, '--max-status-bullets must be >= 0')
     report = lint_workspace(workspace, max_status_bullets)
+    findings = report['findings']
     if as_json:
         print(json.dumps(report, indent=2))
     else:
-        for item in report['findings']:
+        for item in findings:
             print(Finding(**item).posix())
         print('%s:1:1: [%s] score=%s findings=%d' % (
-            workspace, report['verdict'], report['score'], len(report['findings'])))
+            workspace, report['verdict'], report['score'], len(findings)))
     return 0 if report['verdict'] == 'PASS' else 1
 
 

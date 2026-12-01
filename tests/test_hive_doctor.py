@@ -15,7 +15,8 @@ import knowledge_linter
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 LIVE_ROOT = SCRIPTS_DIR.parent
-SESSION_NOTE = 'Orders arrive in .scratchpad/l1_orders.txt; results go to .scratchpad/l1_response.md.\n'
+SESSION_NOTE = ('Orders arrive in .scratchpad/l1_orders.txt; results go to .scratchpad/l1_response.md.\n'
+                'Peer work runs via hive_team.py on team/* branches.\n')
 RULE_TEXT = '# Core\n\nKeep modules small.\n'
 SKILL_NATIVE = ('l1_launcher.py', 'l1_order_enricher.py', 'l1_post_verify.py', 'l1_pre_tool_hook.py',
                 'l1_recovery_diff.py', 'l1_stop_hook.py', 'snapshot_manager.py')
@@ -30,7 +31,7 @@ def onboard(folder: Path, claude_text: str) -> None:
     write(folder / 'CLAUDE.md', claude_text)
     for name in ('IDEA.md', 'TASKS.md', 'AUDIT.md'):
         write(folder / name, '# ' + name + '\n')
-    write(folder / 'AGENTS.md', '# Map\n\n| Path | Scope |\n| --- | --- |\n| .claude/rules/core.md | src/** |\n')
+    write(folder / 'AGENTS.md', '# Map\n\n| Path | Scope |\n| --- | --- |\n| .claude/rules/core.md | src/** |\n' + SESSION_NOTE)
     write(folder / '.claude' / 'rules' / 'core.md', RULE_TEXT)
 
 

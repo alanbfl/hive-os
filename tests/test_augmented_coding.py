@@ -86,7 +86,7 @@ def record_fresh_review(repo):
         handle.write('.scratchpad/\n')
     state = hive_team.load_session(str(repo)) or hive_team.new_state('collaborative', 'team/review', 6)
     state['debate_log'] = list(state.get('debate_log') or []) + [
-        {'round': 1, 'verdict': 'AGREE', 'reviewed_tree': git(repo, 'rev-parse', 'HEAD^{tree}')}]
+        {'round': 1, 'verdict': 'AGREE', 'allow_edits': False, 'reviewed_tree': git(repo, 'rev-parse', 'HEAD^{tree}')}]
     hive_team.save_session(str(repo), state)
 
 

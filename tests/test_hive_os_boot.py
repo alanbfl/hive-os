@@ -32,9 +32,10 @@ IDEA_TITLES = {
     'Omada': '# IDEA.md: Omada Local Network Governance',
     '3d': '# IDEA.md: 3D Lab CAD',
 }
-ARTIFACTS = 'Read .scratchpad/l1_orders.txt and write .scratchpad/l1_response.md.\n'
+ARTIFACTS = ('Read .scratchpad/l1_orders.txt and write .scratchpad/l1_response.md.\n'
+             'Peer work runs via hive_team.py on team/* branches.\n')
 GOOD_CLAUDE = '# Gov\n\n' + ARTIFACTS
-GOOD_AGENTS = '# Map\n\n| Path | Scope |\n| --- | --- |\n| .claude/rules/core.md | src/** |\n'
+GOOD_AGENTS = '# Map\n\n| Path | Scope |\n| --- | --- |\n| .claude/rules/core.md | src/** |\n' + ARTIFACTS
 GHOST = 'C:/Users/nonexistent/ghost/handbook.md'
 DRIFTED_CLAUDE = '<task>\n# Gov\n\nSee `' + GHOST + '`.\n' + ARTIFACTS
 BLOATED_IDEA = '# Idea\n\n## Current Status\n' + ''.join('- step %d\n' % n for n in range(15))

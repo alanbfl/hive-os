@@ -37,6 +37,9 @@ STATUSES = (STATUS_PASS, 'FAIL_EXIT_CODE', 'REJECTED_DISCLAIMER',
             'REJECTED_SANDWICH', 'CHALLENGE')
 RUN_COLUMNS = ('id', 'timestamp', 'subproject', 'task_name', 'tier', 'model',
                'duration_sec', 'exit_code', 'status', 'disclaimers_count')
+PEER_EVENT_TYPES = ('PEER_DEBATE_MISSED',)
+PEER_EVENT_COLUMNS = ('id', 'timestamp', 'event_type', 'workspace', 'turn_id',
+                      'tool_calls', 'response_chars', 'reason')
 HISTORY_COLUMNS = ('timestamp', 'subproject', 'tier', 'model', 'duration_sec',
                    'exit_code', 'status', 'disclaimers_count', 'task_name')
 SCHEMA_SQL = '''
@@ -71,6 +74,17 @@ CREATE INDEX IF NOT EXISTS idx_runs_timestamp ON runs(timestamp);
 CREATE INDEX IF NOT EXISTS idx_runs_subproject ON runs(subproject);
 CREATE INDEX IF NOT EXISTS idx_runs_model ON runs(model);
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+CREATE TABLE IF NOT EXISTS peer_events (
+    id TEXT PRIMARY KEY,
+    timestamp TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    turn_id TEXT,
+    tool_calls INTEGER DEFAULT 0,
+    response_chars INTEGER DEFAULT 0,
+    reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_peer_events_timestamp ON peer_events(timestamp);
 '''
 SYNTHETIC_REGEX = re.compile(r'^(?:tmp[a-z0-9_]{6,}|pytest-.*)$')
 DEPENDENT_TABLES = ('disclaimers', 'test_failures')
@@ -140,6 +154,56 @@ def record_run(subproject, model, duration_sec, exit_code, status, tier=None,
                 'VALUES (?, ?, ?, ?, ?, ?)',
                 [(run_id,) + row for row in failure_rows])
     return run_id
+
+
+def record_peer_event(event_type, workspace, turn_id=None, tool_calls=0,
+                      response_chars=0, reason=None, dedupe=True,
+                      db_path=None):
+    '''Insert one peer_events row; with dedupe, an event_type and turn_id
+    pair already recorded returns the existing id without a new row.'''
+    if event_type not in PEER_EVENT_TYPES:
+        raise ValueError('unknown peer event type: %s' % event_type)
+    now = datetime.now(timezone.utc)
+    event_id = now.strftime('%Y%m%dT%H%M%S%fZ') + '-' + uuid.uuid4().hex
+    row = (event_id, now.isoformat(timespec='microseconds'), event_type,
+           str(workspace), turn_id, int(tool_calls), int(response_chars),
+           reason)
+    with closing(_open(db_path)) as conn:
+        conn.isolation_level = None
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            existing = None
+            if dedupe and turn_id is not None:
+                existing = conn.execute(
+                    'SELECT id FROM peer_events WHERE event_type = ? AND '
+                    'turn_id = ? ORDER BY rowid LIMIT 1',
+                    (event_type, turn_id)).fetchone()
+            if existing is None:
+                conn.execute('INSERT INTO peer_events ('
+                             + ', '.join(PEER_EVENT_COLUMNS) + ') VALUES ('
+                             + ', '.join('?' * len(PEER_EVENT_COLUMNS))
+                             + ')', row)
+            conn.execute('COMMIT')
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute('ROLLBACK')
+            raise
+    return event_id if existing is None else existing[0]
+
+
+def get_peer_events(event_type=None, workspace=None, limit=50, db_path=None):
+    '''Newest-first peer_events rows, filtered by event_type and workspace.'''
+    filters = [(column, value) for column, value in
+               (('event_type', event_type), ('workspace', workspace))
+               if value is not None]
+    where = (' WHERE ' + ' AND '.join(column + ' = ?' for column, _ in filters)
+             if filters else '')
+    query = ('SELECT ' + ', '.join(PEER_EVENT_COLUMNS) + ' FROM peer_events'
+             + where + ' ORDER BY timestamp DESC, rowid DESC LIMIT ?')
+    params = tuple(value for _, value in filters) + (int(limit),)
+    with closing(_open(db_path)) as conn:
+        rows = conn.execute(query, params).fetchall()
+    return [dict(row) for row in rows]
 
 
 def _scope(subproject):

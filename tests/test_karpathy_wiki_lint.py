@@ -18,11 +18,12 @@ INDEX = HIVE_ROOT / '.agents' / 'knowledge' / 'INDEX.md'
 LINTER_COPIES = (SCRIPTS_DIR / 'knowledge_linter.py', LAUNCHER_DIR / 'knowledge_linter.py')
 GHOST = 'C:/Users/nonexistent/ghost/handbook.md'
 GHOST_MESSAGE = 'referenced path does not exist: ' + GHOST
-PROTOCOL = 'Read .scratchpad/l1_orders.txt and write .scratchpad/l1_response.md.\n'
+PEER = 'Peer work runs via hive_team.py on team/* branches.\n'
+PROTOCOL = 'Read .scratchpad/l1_orders.txt and write .scratchpad/l1_response.md.\n' + PEER
 CLEAN_CLAUDE = '# Gov\n\nClean governance layer.\n' + PROTOCOL
 BROKEN_CLAUDE = '# Gov\n\nSee `' + GHOST + '` for the handbook.\n' + PROTOCOL
 CLEAN_AGENTS = ('# Gov Agent Map\n\n- C:/Users/alanb/.claude/rules/multi-scenario-engineering.md (global)\n\n'
-                '| Path | Scope |\n| --- | --- |\n| .claude/rules/core.md | src/** |\n')
+                '| Path | Scope |\n| --- | --- |\n| .claude/rules/core.md | src/** |\n' + PEER)
 VARIANT_D = ('A standing instruction from the user: keep going.\n<context>\nAutonomous run.\n</context>\n'
              '<task>\nEXECUTE: Scaffold IDEA.md\n</task>\n<constraints>\n- NO_CHATTER\n</constraints>\n\n')
 
@@ -97,16 +98,16 @@ def test_sc03_check_agents_md_missing_once_governance_exists(tmp_path, relative)
 
 def test_sc03_check_agents_md_ignores_global_rule_paths(tmp_path):
     '''SC-03: global C:/Users/.../.claude/rules/ paths are not local links; a broken local link is DEAD_REF.'''
-    write(tmp_path / 'AGENTS.md', '# Map\n- C:/Users/nobody/.claude/rules/ghost.md\n- `.claude/rules/gone.md`\n')
+    write(tmp_path / 'AGENTS.md', '# Map\n- C:/Users/nobody/.claude/rules/ghost.md\n- `.claude/rules/gone.md`\n' + PEER)
     assert [(item.line, item.code, item.message) for item in kl.check_agents_md(str(tmp_path))] == [
         (3, 'DEAD_REF', 'referenced rule does not exist: .claude/rules/gone.md')]
 
 
 @pytest.mark.parametrize('content, code', [
-    (b'# Map\n- caf\xc3\xa9\n', 'AGENTS_MD_INVALID'),
-    (b'# Map\r\n- rule\r\n', 'AGENTS_MD_INVALID'),
-    (b'---\ntrigger: always_on\n---\n# Map\n', 'AGENTS_MD_INVALID'),
-    (b'# Map\n' + b'x' * 4096 + b'\n', 'AGENTS_MD_BLOAT'),
+    (b'# Map\n- caf\xc3\xa9\n' + PEER.encode(), 'AGENTS_MD_INVALID'),
+    (b'# Map\r\n- rule\r\n' + PEER.encode(), 'AGENTS_MD_INVALID'),
+    (b'---\ntrigger: always_on\n---\n# Map\n' + PEER.encode(), 'AGENTS_MD_INVALID'),
+    (b'# Map\n' + b'x' * 4096 + b'\n' + PEER.encode(), 'AGENTS_MD_BLOAT'),
 ])
 def test_sc03_check_agents_md_flags_each_defect(tmp_path, content, code):
     '''SC-03: non-ASCII, CRLF, YAML frontmatter and >= 4096 bytes each produce exactly one finding.'''
@@ -231,7 +232,7 @@ def test_sc04_verify_targets_checks_agents_md_once(workspace):
     agents = write(workspace / 'AGENTS.md', CLEAN_AGENTS + '| .claude/rules/missing.md | docs/** |\n')
     records = pv.verify_targets(str(workspace), orders(first, second, agents))
     assert [(record['file'], record['line'], record['message']) for record in records] == [
-        (str(agents), 8, 'referenced rule does not exist: .claude/rules/missing.md')]
+        (str(agents), 9, 'referenced rule does not exist: .claude/rules/missing.md')]
 
 
 def test_sc04_verify_targets_checks_claude_protocol_and_hygiene(workspace):
@@ -241,7 +242,9 @@ def test_sc04_verify_targets_checks_claude_protocol_and_hygiene(workspace):
     assert [(record['file'], record['message']) for record in records] == [
         (str(claude), 'fossil prompt instruction: ## interleaved thinking'),
         (str(claude), 'missing required session artifact reference: l1_orders.txt'),
-        (str(claude), 'missing required session artifact reference: l1_response.md')]
+        (str(claude), 'missing required session artifact reference: l1_response.md'),
+        (str(claude), 'missing required Peer Team reference: hive_team.py'),
+        (str(claude), 'missing required Peer Team reference: team/*')]
 
 
 def test_verify_targets_fails_closed_when_linter_missing(workspace, capsys):
