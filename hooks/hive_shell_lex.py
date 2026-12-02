@@ -1,9 +1,9 @@
 '''Shell lexical analyzer and remote-deploy command classifier for The Hive deploy gate.
 
 Pure stdlib. Inspects both raw and comment-stripped command text to defeat comment-stripper smuggling,
-unwraps shell/env/package-runner wrappers, denies encoded PowerShell and sensitive env/SSH mutations,
-flags runtime-constructed dynamic invocations for Alan, classifies mutating verbs in any argument
-position, and runs a fail-closed unquoted-word final scan for remote/deploy tools.
+de-escapes shell obfuscation (quotes, backticks, carets, bash backslash escapes), unwraps shell/env/
+package-runner wrappers, denies encoded PowerShell and sensitive env/SSH mutations, flags dynamic
+invocations and cmd/bash variable execution for Alan, and runs a fail-closed word scan.
 '''
 from __future__ import annotations
 
@@ -11,22 +11,37 @@ import re
 from typing import Dict, List, Optional, Sequence
 
 from hive_deploy_verbs import (
-    ALWAYS_REMOTE_HEADS, BASH_C_CLUSTER_RE, CURL_LONG_DATA_FLAGS, DEPLOY_SCRIPTS, DEPLOY_SCRIPT_PREFIXES,
-    DOCKER_COMPOSE_MUTATE, DOCKER_DIR_SUBS, DOCKER_MUTATE, DYNAMIC_HEADS, DYNAMIC_TEXT_PATTERNS,
-    ENCODED_PS_FLAGS, ENV_ASSIGN_PATTERNS, F1_ALWAYS_DEPLOY_BINS, HTTP_MUTATE_RE, IWR_BINS,
-    IWR_BODY_FLAGS, IWR_METHOD_FLAGS, PKG_RUNNERS, POSIX_ASSIGN_RE, PS_CMD_FLAGS, PS_REMOTE_FLAGS,
-    PS_VAL_FLAGS, RAW_DEPLOY_TOKEN_RE, REMOTE_RSYNC_RE, REMOTE_SHELL_BINS, SCRIPT_RUNNERS, SHELL_BINS,
-    SHELL_META_RE, SHELL_PIPE_RE, SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO, SYSTEMCTL_MUTATE, TOKEN_RE,
-    UNQUOTED_WORD_RE, WGET_DATA_FLAGS, WIN_DRIVE_RE, WRANGLER_DIR, WRANGLER_MUTATE, WRANGLER_THREE,
-    WRANGLER_TWO, WRAPPER_VAL_FLAGS)
+    ALWAYS_REMOTE_HEADS, BASH_C_CLUSTER_RE, BASH_VAR_HEAD_RE, CMD_VAR_EXP_RE, CURL_LONG_DATA_FLAGS,
+    DEPLOY_HEADS, DEPLOY_SCRIPTS, DEPLOY_SCRIPT_PREFIXES, DOCKER_COMPOSE_MUTATE, DOCKER_DIR_SUBS,
+    DOCKER_MUTATE, DYNAMIC_HEADS, DYNAMIC_TEXT_PATTERNS, ENCODED_PS_FLAGS, ENV_ASSIGN_PATTERNS,
+    F1_ALWAYS_DEPLOY_BINS, HTTP_MUTATE_RE, IWR_BINS, IWR_BODY_FLAGS, IWR_METHOD_FLAGS,
+    KNOWN_COMMAND_HEADS, PKG_RUNNERS, POSIX_ASSIGN_RE, PS_CMD_FLAGS, PS_REMOTE_FLAGS, PS_VAL_FLAGS,
+    RAW_DEPLOY_TOKEN_RE, REMOTE_RSYNC_RE, REMOTE_SHELL_BINS, SCRIPT_RUNNERS, SHELL_BINS, SHELL_META_RE,
+    SHELL_PIPE_RE, SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO, SYSTEMCTL_MUTATE, TOKEN_RE,
+    WGET_DATA_FLAGS, WIN_DRIVE_RE, WRANGLER_DIR, WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO,
+    WRAPPER_VAL_FLAGS)
 from hive_sterilization import strip_shell_comments
 
 
-def base_cmd(token: str) -> str:
-    cleaned = token.strip().strip('"\'').replace('\\', '/').rsplit('/', 1)[-1].lower()
+def _is_whole_quoted(tok: str) -> bool:
+    return len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") and tok[0] not in tok[1:-1]
+
+
+def _clean_head(text: str) -> str:
+    s = re.sub(r'["\'`^]', '', text.strip()).lower()
     for suffix in ('.exe', '.cmd', '.bat', '.ps1'):
-        cleaned = cleaned.removesuffix(suffix)
-    return cleaned
+        s = s.removesuffix(suffix)
+    return s
+
+
+def base_cmd(token: str) -> str:
+    '''Normalizes command heads across Windows paths and shell escapes (quotes, backticks, carets, backslash).'''
+    raw = token.strip()
+    path_cand = _clean_head(raw.replace('\\', '/').rsplit('/', 1)[-1])
+    if path_cand in DEPLOY_HEADS:
+        return path_cand
+    esc_cand = _clean_head(re.sub(r'\\([A-Za-z])', r'\1', raw).rsplit('/', 1)[-1])
+    return esc_cand if (esc_cand in DEPLOY_HEADS or esc_cand in KNOWN_COMMAND_HEADS) else path_cand
 
 
 def unquote_token(token: str) -> str:
@@ -34,39 +49,67 @@ def unquote_token(token: str) -> str:
     return t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t
 
 
+def _deescape_arg(token: str) -> str:
+    t = token.strip()
+    if _is_whole_quoted(t):
+        return t[1:-1]
+    cleaned = re.sub(r'["\'`^]', '', t)
+    return re.sub(r'\\([A-Za-z])', r'\1', cleaned) if (not WIN_DRIVE_RE.match(cleaned) and '/' not in cleaned) else cleaned
+
+
 def has_ambiguous_quoting(raw: str) -> Optional[str]:
     '''Detects unbalanced quotes, escaped quotes, backtick escapes, PowerShell <# #> comments, and mid-word #.'''
-    text = str(raw or '')
-    quote, i, n = None, 0, len(text)
-    while i < n:
-        ch = text[i]
+    text, quote, n = str(raw or ''), None, len(str(raw or ''))
+    for i, ch in enumerate(text):
         if quote is None:
-            if (ch == '<' and i + 1 < n and text[i + 1] == '#') or (ch == '#' and i + 1 < n and text[i + 1] == '>'):
+            nxt = text[i + 1] if i + 1 < n else ''
+            if (ch == '<' and nxt == '#') or (ch == '#' and nxt == '>'):
                 return 'PowerShell block comment (<# ... #>) is ambiguous'
-            if ch == '`' and i + 1 < n and (text[i + 1] in ('"', "'") or text[i + 1].isalnum() or text[i + 1] == '_'):
+            if ch == '`' and (nxt in ('"', "'", '_') or nxt.isalnum()):
                 return 'backtick escaping in command is ambiguous'
             if ch == '#' and i > 0 and not text[i - 1].isspace() and text[i - 1] not in (';', '|', '&'):
                 return 'mid-word # outside quotes is ambiguous'
-            if ch in ('"', "'"):
-                quote = ch
+            quote = ch if ch in ('"', "'") else None
         elif quote == '"':
             if ch in ('`', '\\') and i + 1 < n and text[i + 1] == '"':
                 return 'escaped quote inside double-quoted string is ambiguous'
             quote = None if ch == '"' else quote
         elif ch == "'":
             quote = None
-        i += 1
     return 'unbalanced quote in command' if quote is not None else None
 
 
 def raw_contains_deploy_token(raw: str) -> bool:
-    return bool(RAW_DEPLOY_TOKEN_RE.search(re.sub(r'`', '', str(raw or ''))))
+    return bool(RAW_DEPLOY_TOKEN_RE.search(re.sub(r'[`^]', '', str(raw or ''))))
 
 
-def _unquoted_words(text: str) -> List[str]:
-    '''Extracts words outside quotes, plus &"cmd" / ."cmd" call-operator targets.'''
-    return [m.group(4) or (m.group(2) or m.group(3))
-            for m in UNQUOTED_WORD_RE.finditer(text) if m.group(4) or (m.group(1) and (m.group(2) or m.group(3)))]
+def _shell_scan_words(text: str) -> List[str]:
+    '''Extracts shell words preserving glued quotes (s''sh, "s""sh"); skips whole-quoted prose unless after & or .'''
+    words, buf, quote, call_op = [], [], None, False
+    for ch in text + ' ':
+        if quote is not None:
+            buf.append(ch)
+            quote = None if ch == quote else quote
+        elif ch in ('"', "'"):
+            if ''.join(buf).strip() in ('&', '.'):
+                buf, call_op = [], True
+            quote = ch
+            buf.append(ch)
+        elif ch.isspace() or ch in ';|&(){}[],':
+            if buf:
+                w, buf = ''.join(buf), []
+                if w in ('&', '.'):
+                    call_op = True
+                else:
+                    words += [w] if (call_op or not _is_whole_quoted(w)) else []
+                    call_op = False
+            elif ch == '&':
+                call_op = True
+            elif ch in ';|(){}[],':
+                call_op = False
+        else:
+            buf.append(ch)
+    return words
 
 
 def split_statements(cmd: str) -> List[str]:
@@ -119,22 +162,34 @@ def _is_encoded_ps(tokens: Sequence[str]) -> Optional[str]:
                  for tok in tokens[1:] if unquote_token(tok).lower().split(':', 1)[0].split('=', 1)[0] in ENCODED_PS_FLAGS), None)
 
 
-def _expand_str(parts: Sequence[str], depth: int) -> List[List[str]]:
+def _cmd_payload_parts(tokens: Sequence[str]) -> Optional[List[str]]:
+    '''Extracts payload after /c, /k, or /r (separate or attached like /c"ssh ...").'''
+    for i, tok in enumerate(tokens[1:], 1):
+        low = unquote_token(tok).lower()
+        if low in ('/c', '/k', '/r'):
+            return list(tokens[i + 1:])
+        if len(low) > 2 and low[:2] in ('/c', '/k', '/r'):
+            return [tok[2:]] + list(tokens[i + 1:])
+    return None
+
+
+def _expand_str(parts: Sequence[str], depth: int, dyn_notes: List[str]) -> List[List[str]]:
     return [t for sub in split_statements(' '.join(unquote_token(p) for p in parts))
-            for t in _unwrap_tokens(tokenize(sub), depth + 1)]
+            for t in _unwrap_tokens(tokenize(sub), depth + 1, dyn_notes)]
 
 
-def _unwrap_tokens(tokens: List[str], depth: int = 0) -> List[List[str]]:
+def _unwrap_tokens(tokens: List[str], depth: int = 0, dyn_notes: Optional[List[str]] = None) -> List[List[str]]:
+    notes = dyn_notes if dyn_notes is not None else []
     if not tokens or depth > 6:
         return []
     out, t0 = [tokens], tokens[0]
     if t0 in ('&', '.', '@') and len(tokens) > 1:
-        return out + _unwrap_tokens(tokens[1:], depth + 1)
+        return out + _unwrap_tokens(tokens[1:], depth + 1, notes)
     if len(t0) > 1 and t0[0] in ('&', '.', '@') and t0[1] in ('"', "'"):
-        return out + _unwrap_tokens([t0[1:]] + tokens[1:], depth + 1)
+        return out + _unwrap_tokens([t0[1:]] + tokens[1:], depth + 1, notes)
     if POSIX_ASSIGN_RE.match(unquote_token(t0)):
         idx = next((i for i, t in enumerate(tokens) if not POSIX_ASSIGN_RE.match(unquote_token(t))), len(tokens))
-        return out + _unwrap_tokens(tokens[idx:], depth + 1)
+        return out + _unwrap_tokens(tokens[idx:], depth + 1, notes)
     head = base_cmd(t0)
     if head in WRAPPER_VAL_FLAGS:
         idx, vflags = 1, WRAPPER_VAL_FLAGS[head]
@@ -143,7 +198,7 @@ def _unwrap_tokens(tokens: List[str], depth: int = 0) -> List[List[str]]:
                 idx += 1
                 break
             idx += 2 if tokens[idx] in vflags else 1
-        return out + _unwrap_tokens(tokens[idx + (1 if head == 'timeout' else 0):], depth + 1)
+        return out + _unwrap_tokens(tokens[idx + (1 if head == 'timeout' else 0):], depth + 1, notes)
     if head in ('start-process', 'saps', 'start'):
         exe, args_val, i = None, [], 1
         while i < len(tokens):
@@ -155,28 +210,40 @@ def _unwrap_tokens(tokens: List[str], depth: int = 0) -> List[List[str]]:
             else:
                 exe = unquote_token(tokens[i]) if (not tokens[i].startswith('-') and exe is None) else exe
                 i += 1
-        return out + (_unwrap_tokens([exe] + args_val, depth + 1) if exe else [])
+        return out + (_unwrap_tokens([exe] + args_val, depth + 1, notes) if exe else [])
     if head in PKG_RUNNERS or (head in SCRIPT_RUNNERS and len(tokens) > 1):
         pkg_flags = ('-p', '--package', '-c', '--call')
         idx = _skip_flags(tokens, 1, SUB_VAL_FLAGS['npm'] if head in SCRIPT_RUNNERS else pkg_flags)
         if head in PKG_RUNNERS:
-            return out + _unwrap_tokens(tokens[idx:], depth + 1)
+            return out + _unwrap_tokens(tokens[idx:], depth + 1, notes)
         if idx < len(tokens) and tokens[idx].lower() in ('exec', 'x', 'dlx'):
-            return out + _unwrap_tokens(tokens[_skip_flags(tokens, idx + 1, pkg_flags, lower=False):], depth + 1)
+            return out + _unwrap_tokens(tokens[_skip_flags(tokens, idx + 1, pkg_flags, lower=False):], depth + 1, notes)
         if idx < len(tokens) and base_cmd(tokens[idx]) in F1_ALWAYS_DEPLOY_BINS:
-            return out + _unwrap_tokens(tokens[idx:], depth + 1)
-    if head in ('cmd', 'bash', 'sh'):
-        pred = (lambda t: t.lower() in ('/c', '/k')) if head == 'cmd' else BASH_C_CLUSTER_RE.match
-        idx = next((i + 1 for i, t in enumerate(tokens[1:], 1) if pred(t)), None)
-        return out + (_expand_str(tokens[idx:], depth) if idx and idx < len(tokens) else [])
+            return out + _unwrap_tokens(tokens[idx:], depth + 1, notes)
+    if head == 'cmd':
+        parts = _cmd_payload_parts(tokens)
+        if parts:
+            joined = ' '.join(unquote_token(p) for p in parts)
+            if CMD_VAR_EXP_RE.search(joined):
+                notes.append('cmd variable expansion (%VAR% / !VAR!)')
+            return out + _expand_str(parts, depth, notes)
+        return out
+    if head in ('bash', 'sh'):
+        idx = next((i + 1 for i, t in enumerate(tokens[1:], 1) if BASH_C_CLUSTER_RE.match(t)), None)
+        if idx and idx < len(tokens):
+            joined = ' '.join(unquote_token(p) for p in tokens[idx:])
+            if BASH_VAR_HEAD_RE.search(joined):
+                notes.append('shell variable command expansion ($VAR)')
+            return out + _expand_str(tokens[idx:], depth, notes)
+        return out
     if head in ('powershell', 'pwsh'):
         idx = 1
         while idx < len(tokens):
             low = unquote_token(tokens[idx]).lower()
             if low in PS_CMD_FLAGS and idx + 1 < len(tokens):
-                return out + _expand_str(tokens[idx + 1:], depth)
+                return out + _expand_str(tokens[idx + 1:], depth, notes)
             if not low.startswith('-'):
-                return out + _expand_str(tokens[idx:], depth)
+                return out + _expand_str(tokens[idx:], depth, notes)
             idx += 2 if low in PS_VAL_FLAGS else 1
     return out
 
@@ -222,7 +289,7 @@ def _curl_mutates(args: Sequence[str], lows: Sequence[str]) -> bool:
 def _classify_one(tokens: List[str]) -> Optional[dict]:
     if not tokens:
         return None
-    head, args = base_cmd(tokens[0]), [unquote_token(t) for t in tokens[1:]]
+    head, args = base_cmd(tokens[0]), [_deescape_arg(t) for t in tokens[1:]]
     lows = [a.lower() for a in args]
     if head in REMOTE_SHELL_BINS:
         return _hit(head, tokens, is_ssh=(head == 'ssh'))
@@ -285,19 +352,19 @@ def _classify_one(tokens: List[str]) -> Optional[dict]:
 
 
 def classify_commands(raw_cmdline: str) -> Dict[str, object]:
-    '''Classifies raw_cmdline across raw and stripped views; fails closed on ambiguous quoting and unquoted verbs.'''
+    '''Classifies raw_cmdline across raw and stripped views; fails closed on ambiguous quoting and de-escaped words.'''
     raw = str(raw_cmdline or '')
     amb = has_ambiguous_quoting(raw)
     if amb and raw_contains_deploy_token(raw):
         return _res('AMBIGUOUS', amb)
-    views, all_tokens, seen = [raw, strip_shell_comments(raw)], [], set()
+    views, all_tokens, seen, dyn_notes = [raw, strip_shell_comments(raw)], [], set(), []
     for view in views:
         for pat in ENV_ASSIGN_PATTERNS:
             m = pat.search(view)
             if m:
                 return _res('DENY_ENV', 'mutating sensitive remote/SSH config or env (%s) is forbidden' % m.group(0).strip())
         for stmt in split_statements(view):
-            for tok_list in _unwrap_tokens(tokenize(stmt)):
+            for tok_list in _unwrap_tokens(tokenize(stmt), 0, dyn_notes):
                 key = tuple(tok_list)
                 if key not in seen:
                     seen.add(key)
@@ -310,9 +377,10 @@ def classify_commands(raw_cmdline: str) -> Dict[str, object]:
             t and base_cmd(t[0]) in SHELL_BINS for t in all_tokens):
         matched.append(_hit('shell-pipe-deploy', []))
     if not matched:
+        scan_words = [w for v in views for w in _shell_scan_words(v)]
+        scan_words += [w for tl in all_tokens for idx, w in enumerate(tl) if idx == 0 or not _is_whole_quoted(w)]
         matched = [_hit(c, [w], dir_dep=(c in ('wrangler', 'supabase')), is_ssh=(c == 'ssh'))
-                   for v in views for w in _unquoted_words(v)
-                   for c in (base_cmd(w.strip('(){}@&."\' ')),) if c in F1_ALWAYS_DEPLOY_BINS]
+                   for w in scan_words for c in (base_cmd(w.strip('(){}@& ')),) if c in F1_ALWAYS_DEPLOY_BINS]
     if matched:
         top = tokenize(raw.strip()) if (amb is None and not SHELL_META_RE.search(raw)) else []
         single_ssh = top if (top and base_cmd(top[0]) == 'ssh' and len(matched) == 1 and matched[0]['is_ssh']) else None
@@ -320,6 +388,8 @@ def classify_commands(raw_cmdline: str) -> Dict[str, object]:
     dyn_txt = next((label for v in views for p, label in DYNAMIC_TEXT_PATTERNS if p.search(v)), None)
     if dyn_txt:
         return _res('DYNAMIC_FORCE_ASK', 'dynamic shell construct (%s) cannot be statically verified' % dyn_txt)
+    if dyn_notes:
+        return _res('DYNAMIC_FORCE_ASK', 'dynamic shell payload (%s) cannot be statically verified' % dyn_notes[0])
     dyn = next((t[0] for t in all_tokens if t and base_cmd(t[0]) in DYNAMIC_HEADS), None)
     if dyn:
         return _res('DYNAMIC_FORCE_ASK', 'dynamic shell command (%s) cannot be statically verified' % dyn)

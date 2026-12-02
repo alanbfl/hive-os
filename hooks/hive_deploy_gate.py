@@ -119,8 +119,9 @@ def extract_deploy_commands(canonical: str) -> Tuple[Optional[str], List[str]]:
     return None, lines
 
 
-def verify_dir_binding(explicit_cwd: str, meta: Dict[str, str], dir_dependent: bool) -> Optional[str]:
-    '''Verifies EXEC_CWD, SOURCE_COMMIT == HEAD, and clean tree outside .scratchpad/ for dir-dependent deploys.'''
+def verify_dir_binding(explicit_cwd: str, meta: Dict[str, str], dir_dependent: bool,
+                       plan_ws: Optional[str] = None) -> Optional[str]:
+    '''Verifies EXEC_CWD, SOURCE_COMMIT == HEAD, and clean tree outside plan_ws/.scratchpad for dir-dependent deploys.'''
     actual_cwd = os.path.normcase(os.path.abspath(explicit_cwd))
     declared_cwd = meta.get('EXEC_CWD', '').strip()
     if declared_cwd and os.path.normcase(os.path.abspath(declared_cwd)) != actual_cwd:
@@ -140,8 +141,20 @@ def verify_dir_binding(explicit_cwd: str, meta: Dict[str, str], dir_dependent: b
     code_st, status_out = _git_out(explicit_cwd, 'status', '--porcelain')
     if code_st != 0:
         return 'git status failed in %s; cannot verify clean deploy tree.' % explicit_cwd
-    dirty = [line[3:].strip() for line in status_out.splitlines()
-             if line.strip() and '/.scratchpad/' not in ('/' + line[3:].strip('"').replace('\\', '/'))]
+    code_top, top_out = _git_out(explicit_cwd, 'rev-parse', '--show-toplevel')
+    repo_top = os.path.realpath(top_out.strip() if (code_top == 0 and top_out.strip()) else explicit_cwd)
+    ws_scratch = os.path.realpath(os.path.join(plan_ws or explicit_cwd, '.scratchpad'))
+    rel_scratch = os.path.relpath(ws_scratch, repo_top).replace('\\', '/').strip('/').lower()
+    dirty: List[str] = []
+    for line in status_out.splitlines():
+        if not line.strip():
+            continue
+        raw_entry = line[3:].strip()
+        for part in raw_entry.split(' -> '):
+            rel_p = part.strip().strip('"').replace('\\', '/').lstrip('/').lower()
+            if rel_p != rel_scratch and not rel_p.startswith(rel_scratch + '/'):
+                dirty.append(raw_entry)
+                break
     if dirty:
         return 'working tree in %s is dirty (%s); commit or clean before deploying.' % (explicit_cwd, ', '.join(dirty[:5]))
     return None
@@ -197,7 +210,7 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
                     + plan_path + '.')
     commands = info.get('commands') or []
     dir_dep = any(bool(item.get('dir_dependent')) for item in commands if isinstance(item, dict))
-    bind_err = verify_dir_binding(explicit_cwd, extract_plan_meta(canonical), dir_dep)
+    bind_err = verify_dir_binding(explicit_cwd, extract_plan_meta(canonical), dir_dep, plan_ws=plan_ws)
     if bind_err:
         return deny(DEPLOY_GATE_HEAD + bind_err)
     session = load_active_session(plan_ws)

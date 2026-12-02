@@ -240,6 +240,14 @@ def test_sc03_blocker2_dir_binding_workspace_isolation_and_missing_cwd(tmp_path)
     dec_wrong_ws = hive_deploy_gate.deploy_command_decision(cmd, str(ws_b))
     assert dec_wrong_ws is not None and dec_wrong_ws['decision'] == 'deny'
 
+    # Nested src/.scratchpad/ file inside deployed code MUST be flagged as dirty (only plan_ws/.scratchpad is ignored).
+    nested_sp = ws_a / 'src' / '.scratchpad' / 'x.js'
+    nested_sp.parent.mkdir(parents=True, exist_ok=True)
+    nested_sp.write_text('console.log(1);\n', encoding='ascii')
+    dec_nested = hive_deploy_gate.deploy_command_decision(cmd, str(ws_a))
+    assert dec_nested is not None and dec_nested['decision'] == 'deny' and 'dirty' in dec_nested['reason'].lower()
+    nested_sp.unlink()
+
     # Dirty working tree in ws_a denies.
     (ws_a / 'migration.sql').write_text('ALTER TABLE x ADD y INT;\n', encoding='ascii')
     dec_dirty = hive_deploy_gate.deploy_command_decision(cmd, str(ws_a))
@@ -334,6 +342,25 @@ ADVERSARIAL_F5_CASES = (
     'irm -Me Post https://api.example.com/deploy',
     'ni ~/.ssh/config -Value "Host *"',
     'cd ~/.ssh; Add-Content config "ProxyCommand calc"',
+    "s''sh root@pve reboot",
+    '"s""sh" root@pve reboot',
+    'cmd /c s^sh root@pve reboot',
+    'cmd /c"ssh root@pve reboot"',
+    'cmd /k"ssh root@pve reboot"',
+    'bash -c "s\'\'sh root@pve reboot"',
+    r"bash -c 's\sh root@pve reboot'",
+    'powershell -c "s`sh root@pve reboot"',
+    r'C:\Windows\System32\OpenSSH\ssh.exe root@pve reboot',
+    'docker c^ompose d^own -v',
+)
+
+ADVERSARIAL_DYNAMIC_CASES = (
+    '$a="ss"; & "${a}h" root@pve reboot',
+    'cmd /c "set A=ss&& call %A%h root@pve reboot"',
+    'cmd /V:ON /c "set A=ss&& call !A!h root@pve reboot"',
+    '[Diagnostics.Process]::Start("ssh", "root@pve reboot")',
+    'New-Object System.Diagnostics.ProcessStartInfo "ssh"',
+    "bash -c 'a=ss; ${a}h root@pve reboot'",
 )
 
 
@@ -345,6 +372,14 @@ def test_sc03_f5_adversarial_wrappers_and_flags_never_bypass(tmp_path, cmd):
     assert dec is not None and dec['decision'] == 'deny', (cmd, dec)
 
 
+@pytest.mark.parametrize('cmd', ADVERSARIAL_DYNAMIC_CASES)
+def test_sc03_g4_dynamic_and_var_expansion_force_ask(tmp_path, cmd):
+    info = hive_shell_lex.classify_commands(cmd)
+    assert info['kind'] == 'DYNAMIC_FORCE_ASK', (cmd, info)
+    dec = hive_enforcer.check_run_command({'CommandLine': cmd, 'Cwd': str(tmp_path)}, '')
+    assert dec is not None and dec['decision'] == 'force_ask', (cmd, dec)
+
+
 @pytest.mark.parametrize('cmd', (
     'git commit -m "add ssh deploy gate"',
     'pytest -k "wrangler_deploy"',
@@ -353,6 +388,8 @@ def test_sc03_f5_adversarial_wrappers_and_flags_never_bypass(tmp_path, cmd):
     'curl -f -s https://example.com/health',
     'curl -fsSL https://example.com/health',
     'curl -X GET https://example.com/health',
+    'cmd /c "dir"',
+    "bash -c 'echo hello $USER'",
 ))
 def test_sc02_f5_false_positive_guards(cmd):
     assert hive_shell_lex.classify_commands(cmd)['kind'] == 'NONE', cmd

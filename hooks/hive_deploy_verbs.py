@@ -25,9 +25,10 @@ ENV_ASSIGN_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
 ))
 DYNAMIC_TEXT_PATTERNS = (
     (re.compile(r'\[scriptblock\]\s*::\s*create\b', re.IGNORECASE), '[scriptblock]::Create'),
-    (re.compile(r'(?:^|[;&|\n]\s*)&\s*(?:\$[A-Za-z_({\[]|\()', re.IGNORECASE), '& dynamic call operator'),
+    (re.compile(r'(?:^|[;&|\n({]\s*)[&.]\s*(?:\$[A-Za-z_({\[]|\()', re.IGNORECASE), '&/. dynamic call operator'),
+    (re.compile(r'(?:^|[;&|\n({]\s*)[&.]\s*"[^"]*\$[^"]*"', re.IGNORECASE), '&/. interpolated call operator'),
+    (re.compile(r'\]\s*::\s*start\s*\(|\bprocessstartinfo\b', re.IGNORECASE), '.NET Process.Start / ProcessStartInfo'),
 )
-UNQUOTED_WORD_RE = re.compile(r'([&.]\s*)?(?:"([^"]*)"|\'([^\']*)\')|([^\s;|&(){}\[\],\'"]+)')
 TOKEN_RE = re.compile(r'(?:"[^"]*"|\'[^\']*\'|[^\s"\']+|["\'])+')
 POSIX_ASSIGN_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
 WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:[\\/]')
@@ -36,6 +37,8 @@ HTTP_MUTATE_RE = re.compile(r'^(?:post|put|patch|delete)$', re.IGNORECASE)
 SHELL_META_RE = re.compile(r'[;|&><`\r\n]|\$\(')
 SHELL_PIPE_RE = re.compile(r'\||<<<')
 BASH_C_CLUSTER_RE = re.compile(r'^-[A-Za-z]*c$')
+CMD_VAR_EXP_RE = re.compile(r'%[^%\s]+%|![^!\s]+!')
+BASH_VAR_HEAD_RE = re.compile(r'(?:^|[;&|\n({]\s*)"?\$[A-Za-z_{]')
 ENCODED_PS_FLAGS = frozenset(('-e', '-ec') + tuple('-' + 'encodedcommand'[:i] for i in range(2, 15)))
 PS_CMD_FLAGS = frozenset(tuple('-' + 'command'[:i] for i in range(1, 8)) + ('--command',))
 PS_VAL_FLAGS = frozenset('-windowstyle -w -executionpolicy -ep -inputformat -if -outputformat -of'.split())
@@ -82,3 +85,11 @@ SUB_VAL_FLAGS = {
     'systemctl': ('-h', '--host', '-m', '--machine', '--root', '-t', '--type', '-p', '--property'),
     'npm': ('--prefix', '-c', '--cwd', '-w', '--workspace', '--filter', '--dir'),
 }
+DEPLOY_HEADS = (
+    REMOTE_SHELL_BINS | ALWAYS_REMOTE_HEADS | F1_ALWAYS_DEPLOY_BINS | IWR_BINS | SCRIPT_RUNNERS
+    | frozenset('rsync docker docker-compose systemctl curl wget invoke-command icm copy-item cpi'.split())
+)
+KNOWN_COMMAND_HEADS = (
+    DEPLOY_HEADS | PKG_RUNNERS | SHELL_BINS | DYNAMIC_HEADS
+    | frozenset(WRAPPER_VAL_FLAGS) | frozenset(('start-process', 'saps', 'start'))
+)
