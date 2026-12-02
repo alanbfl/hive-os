@@ -297,7 +297,7 @@ def test_sc04_fail_closed_on_missing_order_hash_and_security_list(tmp_path, monk
     dec = hive_deploy_gate.deploy_command_decision(cmd, str(ws))
     assert dec is not None and dec['decision'] == 'deny' and 'hive_order_hash unavailable' in dec['reason']
 
-    for name in ('hive_shell_lex.py', 'hive_ssh_probe.py', 'hive_deploy_gate.py'):
+    for name in ('hive_deploy_verbs.py', 'hive_shell_lex.py', 'hive_ssh_probe.py', 'hive_deploy_gate.py'):
         assert name in hive_team_worktree.HIVE_SECURITY_FILES
         assert len((HOOKS / name).read_text(encoding='utf-8').splitlines()) < 400
 
