@@ -1,5 +1,5 @@
 '''Wave P2 Order 2B SC-01..SC-04: Peer Team governance markers (hive_team.py, team/*) in knowledge_linter.py,
-hive_os_reconciler.py and l1_post_verify.py across the 6 onboarded subprojects, the stop_sentinel.py reactive
+hive_os_reconciler.py and l1_post_verify.py across the 5 onboarded subprojects, the stop_sentinel.py reactive
 background-task yield, and the QUALITY_BACKLOG.md record of queued EXP-003 and parked Wave P3.'''
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import hive_doctor
 import hive_eval_experiment
+import index_builder as ib
 import hive_os_reconciler as rc
 import knowledge_linter as kl
 import l1_post_verify as pv
@@ -22,7 +23,7 @@ from test_poteto_sprint7 import orders
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 HIVE_ROOT = SCRIPTS_DIR.parent
 KNOWLEDGE = HIVE_ROOT / '.agents' / 'knowledge'
-SUBPROJECTS = ('HAOS', 'Omada', 'Baseline', '3d', 'crypto', 'DespiecePRO')
+SUBPROJECTS = ('HAOS', 'Omada', 'Baseline', '3d', 'DespiecePRO')
 GOVERNANCE_DOCS = ('CLAUDE.md', 'AGENTS.md')
 LOOP_DOCS = ('IDEA.md', 'TASKS.md', 'AUDIT.md')
 ARTIFACTS = 'Read .scratchpad/l1_orders.txt and write .scratchpad/l1_response.md.\n'
@@ -130,12 +131,14 @@ def test_sc01_live_subprojects_are_healthy_and_upgraded(name):
     assert len(agents) < kl.AGENTS_MAX_BYTES and not agents.startswith(b'---')
 
 
-def test_sc01_live_doctor_passes_all_six_subprojects():
-    '''SC-01: live hive_doctor.run_doctor audits 6 subprojects with score 1.0, PASS, and empty findings.'''
+def test_sc01_live_doctor_passes_all_five_subprojects():
+    '''SC-01: live hive_doctor.run_doctor audits the 5 onboarded subprojects with score 1.0, PASS, and empty findings.'''
     before = live_docs()
+    onboarded = {row[0] for row in ib.subproject_rows(str(HIVE_ROOT)) if row[1] == 'ONBOARDED'}
+    assert onboarded == set(SUBPROJECTS)
     report = hive_doctor.run_doctor(str(HIVE_ROOT), str(Path.home()))
     assert (report['exit_code'], report['score'], report['verdict']) == (0, 1.0, 'PASS')
-    assert report['subprojects_checked'] == 6 and report['findings'] == []
+    assert report['subprojects_checked'] == len(SUBPROJECTS) and report['findings'] == []
     assert live_docs() == before
 
 

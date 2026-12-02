@@ -23,10 +23,9 @@ import pytest
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 HIVE_ROOT = SCRIPTS_DIR.parent
 LIVE_INDEX = HIVE_ROOT / '.agents' / 'knowledge' / 'INDEX.md'
-LIVE_SUBPROJECTS = ('Baseline', 'DespiecePRO', 'HAOS', 'Omada', 'crypto')
+LIVE_SUBPROJECTS = ('3d', 'Baseline', 'DespiecePRO', 'HAOS', 'Omada')
 IDEA_TITLES = {
     'Baseline': '# IDEA.md: Baseline Architecture',
-    'crypto': '# Strategic Architecture',
     'DespiecePRO': '# DespiecePro - Universal Architectural Surface',
     'HAOS': '# IDEA.md: HAOS Governance',
     'Omada': '# IDEA.md: Omada Local Network Governance',
@@ -44,6 +43,14 @@ APP_ORDER = '<task>\nTARGETS:\n- src/app.py\n</task>\n'
 CONFIG_ORDER = ('<task>\nUpgrade governance.\nTARGETS:\n- CLAUDE.md\n- AGENTS.md\n- `.claude/rules/core.md`\n</task>\n')
 MODE1_FILES = ('CLAUDE.md', 'AGENTS.md', '.claude/rules/core.md')
 VAULT = 'VAULT DISTRIBUTION RULE VIOLATION'
+
+
+@pytest.fixture(autouse=True)
+def isolate_engine_modules(monkeypatch: pytest.MonkeyPatch) -> None:
+    '''l1_post_verify reloads knowledge_linter into sys.modules; restore the shared engines after every test.'''
+    for name in ('knowledge_linter', 'index_builder', 'hive_os_reconciler'):
+        if name in sys.modules:
+            monkeypatch.setitem(sys.modules, name, sys.modules[name])
 
 
 def write(path: Path, text: str) -> Path:
@@ -272,8 +279,15 @@ def test_sc03_reconciler_interpreter_options_and_foreign_paths_denied(command: s
 def test_sc03_dynamic_rules_load_from_claude_rules(tmp_path: Path) -> None:
     '''SC-03: load_dynamic_rules reads .claude/rules/*.md (heading rules included) and ignores retired .agents/rules/.'''
     base = len(he.load_dynamic_rules(None))
-    crypto = he.load_dynamic_rules(str(HIVE_ROOT / 'crypto'))[base:]
-    assert [(rule['rule_id'], rule['filetypes_pattern']) for rule in crypto] == [
+    multi = tmp_path / 'multi'
+    specs = (('1.1', 'core_call', r'core_trading_binance/.*\.py'), ('1.2', 'hft_call', r'quant_research/hft_xgboost/.*\.py'),
+             ('1.2', 'swing_call', r'quant_research/swing_breakout/.*\.py'), ('1.3', 'vision_call', r'HFT_Vision_CNN/.*\.py'))
+    body = ''.join('## %s. Rule\n[ENFORCER_DENY_REGEX_FILETYPES: "%s"]\n[ENFORCER_DENY_REGEX: "%s"]\n\n' % (rid, ft, call)
+                   for rid, call, ft in specs)
+    write(multi / '.claude' / 'rules' / 'multi.md', '# Multi\n\n' + body)
+    write(multi / '.agents' / 'rules' / 'legacy.md', '9.9. Legacy\n[ENFORCER_DENY_REGEX: "legacy_call"]\n')
+    pairs = he.load_dynamic_rules(str(multi))[base:]
+    assert [(rule['rule_id'], rule['filetypes_pattern']) for rule in pairs] == [
         ('1.1', r'core_trading_binance/.*\.py'), ('1.2', r'quant_research/hft_xgboost/.*\.py'),
         ('1.2', r'quant_research/swing_breakout/.*\.py'), ('1.3', r'HFT_Vision_CNN/.*\.py')]
     write(tmp_path / '.claude' / 'rules' / 'gate.md', '# Gate\n\n## 2.1. Ban\n[ENFORCER_DENY_REGEX: "forbidden_call"]\n')
