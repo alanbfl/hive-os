@@ -5,7 +5,15 @@ to avoid circular imports and keep each hook brick cleanly under 400 lines.
 '''
 from __future__ import annotations
 
+import re
 from typing import List, Optional
+
+LINE_CONT_RE = re.compile(r'(?:\\|`[ \t]*|\^)\r?\n')
+
+
+def join_line_continuations(cmdline: str) -> str:
+    '''Joins bash (\\), PowerShell (`), and cmd (^) line continuations so split commands cannot hide deploys.'''
+    return LINE_CONT_RE.sub('', str(cmdline or ''))
 
 
 def strip_shell_comments(cmdline: str) -> str:

@@ -184,13 +184,23 @@ def _iwr_loopback_ok(args: Sequence[str]) -> bool:
     return url_count >= 1
 
 
+def _has_unquoted_split_or_glob(raw_tokens: Sequence[str]) -> bool:
+    for tok in raw_tokens:
+        if is_whole_quoted(tok):
+            continue
+        if ',' in tok:
+            return True
+        if any(ch in tok for ch in ('*', '?', '[')) and not is_loopback_url(tok):
+            return True
+    return False
+
+
 def is_safe_loopback_http(head: str, raw_tokens: Sequence[str], raw_cmdline: str) -> bool:
     '''Returns True only when a mutating curl/wget/iwr command safely targets loopback with allowlisted flags.'''
     raw = str(raw_cmdline or '')
     if PROXY_NAME_RE.search(raw) or ENV_MUTATE_RE.search(raw) or URL_GLOB_IN_RAW_RE.search(raw):
         return False
-    if head in ('curl', 'wget') and (
-            SHELL_EXPANSION_RE.search(raw) or any((not is_whole_quoted(tok)) and ',' in tok for tok in raw_tokens)):
+    if head in ('curl', 'wget') and (SHELL_EXPANSION_RE.search(raw) or _has_unquoted_split_or_glob(raw_tokens)):
         return False
     raw_args = [unquote_token(tok) for tok in raw_tokens]
     if head == 'curl':

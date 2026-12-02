@@ -22,7 +22,7 @@ from hive_deploy_verbs import (
     WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO, WRAPPER_VAL_FLAGS, base_cmd, deescape_arg,
     is_whole_quoted, match_deploy_glob, unquote_token)
 from hive_loopback_http import is_safe_loopback_http
-from hive_shell_text import split_statements, strip_shell_comments
+from hive_shell_text import join_line_continuations, split_statements, strip_shell_comments
 
 
 def has_ambiguous_quoting(raw: str) -> Optional[str]:
@@ -332,7 +332,9 @@ def classify_commands(raw_cmdline: str) -> Dict[str, object]:
     amb = has_ambiguous_quoting(raw)
     if amb and raw_contains_deploy_token(raw):
         return _res('AMBIGUOUS', amb)
-    views, all_tokens, seen, dyn_notes = [raw, strip_shell_comments(raw)], [], set(), []
+    joined = join_line_continuations(raw)
+    views = list(dict.fromkeys((raw, strip_shell_comments(raw), joined, strip_shell_comments(joined))))
+    all_tokens, seen, dyn_notes = [], set(), []
     for view in views:
         for pat in ENV_ASSIGN_PATTERNS:
             m = pat.search(view)

@@ -3,7 +3,7 @@ import os
 import re
 
 from hive_common import deny, fold
-from hive_shell_text import split_statements, strip_shell_comments
+from hive_shell_text import join_line_continuations, split_statements, strip_shell_comments
 
 # Source-file extensions L0 must never create or mutate from the terminal (documents .md/.txt are deliberately excluded).
 CODE_FILE_EXT_GROUP = (
@@ -120,7 +120,8 @@ def check_terminal_sterilization(cmdline):
     """
     raw = str(cmdline or "")
     stripped = strip_shell_comments(raw)
-    views = (raw, stripped)
+    joined = join_line_continuations(raw)
+    views = tuple(dict.fromkeys((raw, stripped, joined, strip_shell_comments(joined))))
 
     if any(re.search(REDIRECT_TO_CODE_REGEX, v, re.IGNORECASE) for v in views):
         return deny(STERILIZATION_REASON + "shell redirection (>, >>) writing a source file is forbidden.")
@@ -142,8 +143,8 @@ def check_terminal_sterilization(cmdline):
     if any(re.search(INLINE_INTERP_REGEX, v, re.IGNORECASE) for v in views):
         return deny(STERILIZATION_REASON + "raw `python -c` / `node -e` execution is forbidden (it is the classic code-mutation backdoor).")
 
-    # Every statement (on both stripped and raw views) running a raw interpreter must be a genuine pytest or helper run.
-    if has_unapproved_interpreter(stripped) or has_unapproved_interpreter(raw):
+    # Every statement (across raw, stripped, and line-joined views) running a raw interpreter must be pytest or helper.
+    if any(has_unapproved_interpreter(v) for v in views):
         return deny(ZERO_TRUST_HANDOFF_REASON)
 
     return None
