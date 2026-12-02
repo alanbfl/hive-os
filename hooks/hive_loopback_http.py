@@ -7,7 +7,8 @@ Exempts mutating curl, wget, and PowerShell iwr/irm commands ONLY when:
 3. Every target URL has an explicit http:// or https:// scheme, passes both a strict regex and
    urllib.parse.urlsplit with no userinfo, targets localhost / 127.0.0.1 / ::1, and does not hit
    local daemon control ports (Docker 2375-2377, kubectl proxy 8001).
-   Multi-line curl/wget continuations stay fail-closed (not exempt) by design.
+
+Multi-line curl/wget continuations stay fail-closed (not exempt) by design.
 '''
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from typing import Sequence
 from urllib.parse import urlsplit
 
 from hive_deploy_verbs import is_whole_quoted, unquote_token
+from hive_shell_text import blank_quoted_spans
 
 PROXY_NAME_RE = re.compile(
     r'\b(?:https?|ftp|all|no)_proxy\b|\bcurl_home\b|\bwgetrc\b|\bxdg_config_home\b',
@@ -36,7 +38,8 @@ URL_GLOB_IN_RAW_RE = re.compile(
     r'https?://[^\s\'"]*[{}()]|https?://(?!\[::1\])[^\s\'"]*[\[\]]',
     re.IGNORECASE,
 )
-SHELL_EXPANSION_RE = re.compile(r'[\$`]|@[({]|[!+]\(|\{[^{}\s]*\.\.[^{}\s]*\}')
+SHELL_EXPANSION_RE = re.compile(r'[\$`]|@[({]')
+UNQUOTED_EXPANSION_RE = re.compile(r'[{}]|[!+*?@]\(')
 LOOPBACK_HOSTS = frozenset(('localhost', '127.0.0.1', '::1'))
 BLOCKED_LOOPBACK_PORTS = frozenset((2375, 2376, 2377, 8001))
 
@@ -201,7 +204,11 @@ def is_safe_loopback_http(head: str, raw_tokens: Sequence[str], raw_cmdline: str
     raw = str(raw_cmdline or '')
     if PROXY_NAME_RE.search(raw) or ENV_MUTATE_RE.search(raw) or URL_GLOB_IN_RAW_RE.search(raw):
         return False
-    if head in ('curl', 'wget') and (SHELL_EXPANSION_RE.search(raw) or _has_unquoted_split_or_glob(raw_tokens)):
+    if head in ('curl', 'wget') and (
+        SHELL_EXPANSION_RE.search(raw)
+        or UNQUOTED_EXPANSION_RE.search(blank_quoted_spans(raw))
+        or _has_unquoted_split_or_glob(raw_tokens)
+    ):
         return False
     raw_args = [unquote_token(tok) for tok in raw_tokens]
     if head == 'curl':

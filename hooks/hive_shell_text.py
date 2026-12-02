@@ -16,6 +16,50 @@ def join_line_continuations(cmdline: str) -> str:
     return LINE_CONT_RE.sub('', str(cmdline or ''))
 
 
+def blank_quoted_spans(cmdline: str) -> str:
+    '''Replaces matched single- and double-quoted spans with spaces so unquoted syntax can be scanned safely.
+
+    Single quotes are literal (POSIX); double quotes honor backslash escapes (\\\\ and \\"); outside quotes
+    escaped quote pairs (\\\\, \\', \\") are skipped so an escaped apostrophe cannot open a fake quote.
+    Unclosed quotes are left unblanked (fail-closed).
+    '''
+    text = str(cmdline or '')
+    out: List[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '\\' and i + 1 < n and text[i + 1] in ('\\', "'", '"'):
+            out.append('  ')
+            i += 2
+        elif ch == "'":
+            end = text.find("'", i + 1)
+            if end == -1:
+                out.append(text[i:])
+                break
+            out.append(' ' * (end - i + 1))
+            i = end + 1
+        elif ch == '"':
+            j = i + 1
+            closed = False
+            while j < n:
+                if text[j] == '\\' and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    closed = True
+                    break
+                j += 1
+            if not closed:
+                out.append(text[i:])
+                break
+            out.append(' ' * (j - i + 1))
+            i = j + 1
+        else:
+            out.append(ch)
+            i += 1
+    return ''.join(out)
+
+
 def strip_shell_comments(cmdline: str) -> str:
     '''Strips unquoted PowerShell <# ... #> block comments and whitespace-bounded # line comments.
 
