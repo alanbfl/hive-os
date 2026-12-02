@@ -3,6 +3,7 @@ import os
 import re
 
 from hive_common import deny, fold
+from hive_shell_text import strip_shell_comments
 
 # Source-file extensions L0 must never create or mutate from the terminal (documents .md/.txt are deliberately excluded).
 CODE_FILE_EXT_GROUP = (
@@ -68,27 +69,6 @@ ZERO_TRUST_HANDOFF_REASON = (
     + " strictly as `reconcile <workspace> --no-heal`."
 )
 
-
-def strip_shell_comments(cmdline):
-    """Removes unquoted `# ...` comments from each line so a fake tag (e.g. `# pytest`) cannot satisfy any check."""
-    cleaned_lines = []
-    for line in str(cmdline or "").split("\n"):
-        out = []
-        quote = None
-        for ch in line:
-            if quote:
-                out.append(ch)
-                if ch == quote:
-                    quote = None
-            elif ch in ('"', "'"):
-                quote = ch
-                out.append(ch)
-            elif ch == '#':
-                break  # rest of the line is a comment
-            else:
-                out.append(ch)
-        cleaned_lines.append("".join(out))
-    return "\n".join(cleaned_lines)
 
 def is_genuine_pytest(cmdline):
     return bool(re.search(PYTEST_INVOKE_REGEX, cmdline, re.IGNORECASE))

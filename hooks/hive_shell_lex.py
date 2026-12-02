@@ -20,7 +20,7 @@ from hive_deploy_verbs import (
     SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO, SYSTEMCTL_MUTATE, TOKEN_RE, WGET_DATA_FLAGS,
     WIN_DRIVE_RE, WRANGLER_DIR, WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO, WRAPPER_VAL_FLAGS,
     base_cmd, deescape_arg, is_whole_quoted, match_deploy_glob, unquote_token)
-from hive_sterilization import strip_shell_comments
+from hive_shell_text import split_statements, strip_shell_comments
 
 
 def has_ambiguous_quoting(raw: str) -> Optional[str]:
@@ -76,28 +76,6 @@ def _shell_scan_words(text: str) -> List[str]:
         else:
             buf.append(ch)
     return words
-
-
-def split_statements(cmd: str) -> List[str]:
-    '''Splits cmd on unquoted separators and PowerShell grouping chars (; && || | newline ( ) { }).'''
-    stmts, buf, quote, i, n = [], [], None, 0, len(cmd)
-    while i < n:
-        ch = cmd[i]
-        if quote is None and (ch in (';', '|', '\n', '\r', '(', ')', '{', '}') or (
-                ch == '&' and (i + 1 < n and cmd[i + 1] == '&' or ''.join(buf).strip()))):
-            i += 1 if ch in ('|', '&') and i + 1 < n and cmd[i + 1] == ch else 0
-            seg = ''.join(buf).strip()
-            stmts += [seg] if seg else []
-            buf = []
-        else:
-            if quote is None and ch in ('"', "'"):
-                quote = ch
-            elif quote == ch:
-                quote = None
-            buf.append(ch)
-        i += 1
-    seg = ''.join(buf).strip()
-    return stmts + ([seg] if seg else [])
 
 
 def tokenize(stmt: str) -> List[str]:

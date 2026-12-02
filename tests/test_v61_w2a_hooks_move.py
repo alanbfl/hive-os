@@ -25,7 +25,7 @@ HOOKS_DIR = SCRIPTS_DIR / 'hooks'
 EXPECTED_HOOKS = (
     'hive_common.py', 'hive_deploy_gate.py', 'hive_deploy_verbs.py', 'hive_enforcer.py', 'hive_git_guard.py',
     'hive_governance.py', 'hive_order_gates.py', 'hive_os_reconciler.py', 'hive_peer_mode.py', 'hive_project.py',
-    'hive_recall.py', 'hive_shell_lex.py', 'hive_ssh_probe.py', 'hive_sterilization.py',
+    'hive_recall.py', 'hive_shell_lex.py', 'hive_shell_text.py', 'hive_ssh_probe.py', 'hive_sterilization.py',
     'hive_worktree_guard.py', 'stop_sentinel.py',
 )
 
