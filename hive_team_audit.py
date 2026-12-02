@@ -89,22 +89,33 @@ def default_hooks_dir() -> Path:
     return bundled if bundled.is_dir() else Path.home() / '.gemini' / 'antigravity'
 
 
+def default_hooks_dirs() -> List[Path]:
+    '''All live hook directories to fingerprint: explicit override, else both scripts/hooks and ~/.gemini/antigravity.'''
+    override = os.environ.get('HIVE_HOOKS_DIR')
+    if override:
+        return [Path(override)]
+    candidates = [Path(__file__).resolve().parent / 'hooks', Path.home() / '.gemini' / 'antigravity']
+    return [folder for folder in candidates if folder.is_dir()] or [candidates[-1]]
+
+
 def head_sha(root: Path) -> Optional[str]:
     code, out = git(root, 'rev-parse', 'HEAD')
     return out.strip() if code == 0 and out.strip() else None
 
 
 def live_snapshot(root: Path, live_guard: Optional[Tuple[Path, Path]] = None) -> str:
-    '''Digest of the live scripts repo state (HEAD, status, diff) and of the live hook .py files. The scripts repo is
+    '''Digest of the live scripts repo state (HEAD, status, diff) and of all live hook .py files. The scripts repo is
     skipped when the round edits that very checkout.'''
-    scripts, hooks = live_guard or (Path(__file__).resolve().parent, default_hooks_dir())
+    scripts = live_guard[0] if live_guard else Path(__file__).resolve().parent
+    hook_dirs = [live_guard[1]] if live_guard else default_hooks_dirs()
     digest = hashlib.sha256()
     if Path(scripts).resolve() != Path(root).resolve():
         for args in (('rev-parse', 'HEAD'), ('status', '--porcelain', '--untracked-files=all'), ('diff', 'HEAD')):
             lines = [line for line in git(Path(scripts), *args)[1].splitlines() if not any(n in line for n in NOISE)]
             digest.update('\n'.join(lines).encode('utf-8', 'replace'))
-    for hook in sorted(Path(hooks).glob('*.py')) if Path(hooks).is_dir() else []:
-        digest.update(hook.name.encode('utf-8', 'replace') + hook.read_bytes())
+    for hooks in hook_dirs:
+        for hook in sorted(Path(hooks).glob('*.py')) if Path(hooks).is_dir() else []:
+            digest.update((str(Path(hooks).name) + '/' + hook.name).encode('utf-8', 'replace') + hook.read_bytes())
     return digest.hexdigest()
 
 
@@ -147,6 +158,15 @@ def is_prior_read_only_agree(entry: dict) -> bool:
     return entry.get('allow_edits') is False and entry.get('verdict') == 'AGREE' and not entry.get('reviewer')
 
 
+def latest_opus_approved(log: Sequence[dict], tree: Optional[str]) -> bool:
+    '''True only when the LATEST read-only Opus review on tree returned AGREE with non-False hunk citations.'''
+    if not tree:
+        return False
+    opus = [e for e in log if e.get('allow_edits') is False and not e.get('reviewer')
+            and e.get('model') == 'opus' and e.get('reviewed_tree') == tree]
+    return bool(opus) and opus[-1].get('verdict') == 'AGREE' and opus[-1].get('hunk_citations_verified') is not False
+
+
 def lane_b_eligible(root: Path, base: str) -> Tuple[bool, str, str]:
     '''Four Lane B guards plus the SECURITY_ARCH Opus requirement. Returns (ok, code, detail); code is
     LANE_B_NOT_APPLICABLE when the session has no allow-edits round with a pre_edit_head.'''
@@ -169,10 +189,8 @@ def lane_b_eligible(root: Path, base: str) -> Tuple[bool, str, str]:
     if not audits:
         return False, 'LANE_B_NO_AUDIT', 'no FRESH Gemini AGREE with verified hunk citations for the HEAD tree'
     diff = worktree.inspect_diff(root, base)
-    opus = [e for e in log if is_prior_read_only_agree(e) and e.get('model') == 'opus' and e.get('reviewed_tree') == tree
-            and e.get('hunk_citations_verified') is not False]
-    if diff['security_arch'] and not opus:
-        return False, 'SECURITY_ARCH', 'verifier or security files touched need an Opus read-only AGREE: %s' % (
+    if diff['security_arch'] and not latest_opus_approved(log, tree):
+        return False, 'SECURITY_ARCH', 'verifier or security files touched need a latest Opus read-only AGREE: %s' % (
             ', '.join(diff['security_files'][:10]))
     return True, 'LANE_B_APPROVED', ''
 

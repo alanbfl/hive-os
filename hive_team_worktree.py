@@ -15,8 +15,9 @@ DEFAULT_WORKTREES = Path(os.environ.get('HIVE_ROOT', r'C:\The_Hive')) / '.worktr
 HIVE_SECURITY_FILES = frozenset((
     'hive_arbiter.py', 'hive_test_ratchet.py', 'hive_test_integrity.py', 'hive_suite.py',
     'hive_enforcer.py', 'hive_git_guard.py', 'hive_sterilization.py', 'hive_peer_mode.py', 'hive_worktree_guard.py',
-    'hive_team.py', 'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_audit.py', 'hive_order_hash.py',
-    'stop_sentinel.py', 'hive_recall.py'))
+    'hive_common.py', 'hive_project.py', 'hive_governance.py', 'hive_order_gates.py', 'hive_os_reconciler.py',
+    'hive_team.py', 'hive_team_git.py', 'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_audit.py',
+    'hive_order_hash.py', 'lessons_manager.py', 'stop_sentinel.py', 'hive_recall.py'))
 TEST_CONFIG_FILES = frozenset(('conftest.py', 'pytest.ini'))
 SECURITY_FILES = HIVE_SECURITY_FILES | TEST_CONFIG_FILES
 SECURITY_SUFFIXES = ('.hive/suite.json',)

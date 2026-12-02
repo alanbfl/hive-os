@@ -292,8 +292,8 @@ def test_sc02_non_git_directory_is_exempt(tmp_path):
     assert verdict('git merge team/x', tmp_path / 'plain') is None
 
 
-def test_sc02_hive_scripts_os_repository_is_exempt(tmp_path, monkeypatch):
-    '''SC-02 / V6.1 W1a-2: the live Hive scripts repository is now pinned on main and guarded against ref moves.'''
+def test_sc02_hive_scripts_os_repository_is_guarded_after_w1a2(tmp_path, monkeypatch):
+    '''SC-02 / V6.1 W1a-2: the live Hive scripts repository is pinned on main and guarded against ref moves.'''
     repo = make_repo(tmp_path / 'scripts_os')
     monkeypatch.setattr(hpm, 'HIVE_SCRIPTS_DIR', str(repo))
     assert_denied('git merge team/x', repo)

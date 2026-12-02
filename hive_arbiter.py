@@ -174,7 +174,10 @@ def pyright_config(workspace, py_files):
     parents = [os.path.dirname(path) for path in py_files]
     extra = [workspace, os.path.join(workspace, 'src'), os.path.join(workspace, 'hooks')] + parents + [
         os.path.dirname(path) for path in parents]
-    worktree_scripts = os.path.normcase(os.path.join(os.path.dirname(SCRIPTS_DIR), '.worktrees', 'scripts-'))
+    parent = os.path.dirname(SCRIPTS_DIR)
+    hive_root = os.environ.get('HIVE_ROOT') or (
+        os.path.dirname(parent) if os.path.basename(parent).lower() == '.worktrees' else parent)
+    worktree_scripts = os.path.normcase(os.path.join(hive_root, '.worktrees', 'scripts-'))
     roots = tuple(os.path.normcase(root) + os.sep for root in (SCRIPTS_DIR, GEMINI_DIR)) + (worktree_scripts,)
     extra += [SCRIPTS_DIR] + (list(HIVE_OS_DIRS) if any(
         os.path.normcase(os.path.abspath(path)).startswith(roots) for path in py_files) else [])

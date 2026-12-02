@@ -152,13 +152,10 @@ def gate_review(root: Path, base: str, override: Optional[str], result: dict) ->
         if last.get('hunk_citations_verified') is False:
             return fail('HOLLOW_REVIEW', 'latest read-only review lacks verified hunk citations')
         diff = hive_team_worktree.inspect_diff(root, base)
-        if diff['hive_security_arch'] and last.get('model') != 'opus':
-            opus = [e for e in fresh_entries(root, True)[1]
-                    if e.get('allow_edits') is False and e.get('verdict') == 'AGREE' and e.get('model') == 'opus'
-                    and e.get('hunk_citations_verified') is not False]
-            if not opus:
-                return fail('SECURITY_ARCH', 'verifier or security files touched need an Opus read-only AGREE: %s' % (
-                    ', '.join(diff['hive_security_files'][:10])))
+        if diff['hive_security_arch'] and not hive_team_audit.latest_opus_approved(
+                fresh_entries(root, True)[1], head_tree(root)):
+            return fail('SECURITY_ARCH', 'verifier or security files touched need a latest Opus read-only AGREE: %s' % (
+                ', '.join(diff['hive_security_files'][:10])))
         return None
     ok, code, detail = hive_team_audit.lane_b_eligible(root, base)
     if ok:
