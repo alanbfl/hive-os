@@ -1,0 +1,57 @@
+{
+  "id": "EXP-004",
+  "status": "OPEN_BASELINE_LOCKED",
+  "locked_at_utc": "2026-12-02T03:45:00Z",
+  "hypothesis": "Gating hive_recall.py full injection to call #1, missing/non-int invocationNum, reset, content-hash change, or every 10th call (with <=200-byte heartbeat otherwise and exact GEMINI.md duplicate stripped) reduces 10-step injected recall bytes by at least 75 percent and reduces 10-step Gemini input+cache_read growth while keeping 0 regressions across hive_enforcer, hive_recall, and Golden Eval guardrails.",
+  "primary_metric": {
+    "name": "last10_recall_bytes",
+    "direction": "lower",
+    "target_max_ratio": 0.25
+  },
+  "secondary_metrics": [
+    "avg_recall_bytes",
+    "last10_in_tok",
+    "last10_cache_tok"
+  ],
+  "guards": [
+    "zero regressions in hive_os_boot, hive_enforcer, stop_sentinel, and hive_doctor tests",
+    "full recall emitted on missing/non-int invocationNum, call #1, reset, hash change, and every 10th call",
+    "heartbeat <= 200 bytes on all other calls",
+    "zero [BUDGET] pressure lines injected into coder/reviewer recall context"
+  ],
+  "target_file": "C:/Users/alanb/.gemini/antigravity/hive_recall.py",
+  "baseline_samples": [
+    {
+      "conversation_id": "4df33b37-0661-4a44-ad2e-50d1a7cb702a",
+      "tail200_recall_count": 50,
+      "last10_recall_bytes": 64340,
+      "avg_recall_bytes": 6434.0,
+      "last10_steps": 10,
+      "last10_in_tok": 80597,
+      "last10_cache_tok": 4036980
+    },
+    {
+      "conversation_id": "3440324d-712d-4d38-8bae-cb9bdcc0a197",
+      "tail200_recall_count": 34,
+      "last10_recall_bytes": 64340,
+      "avg_recall_bytes": 6434.0,
+      "last10_steps": 10,
+      "last10_in_tok": 45655,
+      "last10_cache_tok": 2880518
+    },
+    {
+      "conversation_id": "d1be3eb7-1108-46b8-822b-eb1b1e64da8e",
+      "tail200_recall_count": 44,
+      "last10_recall_bytes": 67223,
+      "avg_recall_bytes": 6722.3,
+      "last10_steps": 10,
+      "last10_in_tok": 33418,
+      "last10_cache_tok": 3036667
+    }
+  ],
+  "baseline_summary": {
+    "sample_count": 3,
+    "last10_recall_bytes_range": [64340, 67223],
+    "avg_recall_bytes_range": [6434.0, 6722.3]
+  }
+}
