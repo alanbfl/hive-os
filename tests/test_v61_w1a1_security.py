@@ -345,21 +345,26 @@ def test_sc03_later_opus_challenge_revokes_prior_opus_agree_both_lanes(lane, tmp
 
 
 def test_sc03_hive_security_files_import_closure():
-    '''SC-03: every local .py module imported by any HIVE_SECURITY_FILES member is also in HIVE_SECURITY_FILES.'''
+    '''SC-03: every HIVE_SECURITY_FILES member exists and every static or dynamic local module it loads is protected.'''
     dirs = [Path(wt.__file__).resolve().parent, Path.home() / '.gemini' / 'antigravity']
     local = {p.stem: p.name for d in dirs if d.is_dir() for p in d.glob('*.py')}
-    missing = []
+    loaders = {'load_module', 'import_module', 'live_import', 'spec_from_file_location'}
+    missing, absent = [], []
     for name in sorted(wt.HIVE_SECURITY_FILES):
         found = next((d / name for d in dirs if (d / name).is_file()), None)
         if not found:
+            absent.append(name)
             continue
         for node in ast.walk(ast.parse(found.read_text(encoding='utf-8'))):
             mods = ([a.name.split('.')[0] for a in node.names] if isinstance(node, ast.Import)
                     else [node.module.split('.')[0]] if isinstance(node, ast.ImportFrom) and node.module else [])
-            for mod in mods:
-                if mod in local and local[mod] not in wt.HIVE_SECURITY_FILES:
-                    missing.append('%s->%s' % (name, local[mod]))
-    assert 'hive_team_git.py' in wt.HIVE_SECURITY_FILES and missing == []
+            if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+                fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
+                if fn in loaders and isinstance(node.args[0].value, str):
+                    mods.append(node.args[0].value.split('.')[0])
+            missing.extend('%s->%s' % (name, local[m]) for m in mods if m in local and local[m] not in wt.HIVE_SECURITY_FILES)
+    assert {'hive_team_git.py', 'ui_quality_gate.py', 'error_sanitizer.py'} <= wt.HIVE_SECURITY_FILES
+    assert absent == [] and missing == []
 
 
 def test_sc04_default_hooks_dir_all_three_branches_and_dual_snapshot(tmp_path, monkeypatch):
@@ -447,14 +452,12 @@ def test_sc04_tamper_during_edit_round_restores_active(lane, tmp_path):
         assert session(lane)['status'] == 'ACTIVE'
         assert log_of(lane) == []
 
-
 def test_sc04_runner_crash_restores_active_status(lane):
     '''SC-04: an exception inside the edit round still restores the session from EDITING to ACTIVE.'''
     seen = []
     with pytest.raises(RuntimeError):
         edit(lane, {}, seen, boom=True)
     assert seen == ['EDITING'] and session(lane)['status'] == 'ACTIVE'
-
 
 def test_sc04_failed_fast_forward_leaves_primary_main_untouched(lane):
     '''SC-04: a failing fast-forward reports MERGE_FAILED with detail and never moves main.'''
@@ -463,12 +466,10 @@ def test_sc04_failed_fast_forward_leaves_primary_main_untouched(lane):
     assert (ok, verdict) == (False, 'MERGE_FAILED') and detail
     assert git(lane.repo, 'rev-parse', 'main') == main_before and git(lane.repo, 'status', '--porcelain') == ''
 
-
 def test_sc04_cost_lessons_are_filtered_from_read_only_prompts():
     '''SC-04: cost, USD and pricing lines never reach a read-only review prompt.'''
     text = '- keep tests green\n- opus cost is high\n- pricing: $5 per run\n- budget 12 USD\n- prefer small diffs'
     assert audit.filter_cost_lessons(text) == '- keep tests green\n- prefer small diffs'
-
 
 def test_sc04_cli_wires_worktree_and_audit(lane):
     '''SC-04: the worktree and audit subcommands parse and run through main().'''
@@ -478,12 +479,7 @@ def test_sc04_cli_wires_worktree_and_audit(lane):
     assert parser.parse_args(['worktree', 'ws', 'slug', '--worktrees-root', 'r']).worktrees_root == 'r'
     assert hive_team.main(['worktree', str(lane.repo), 'cli1', '--worktrees-root', str(lane.tmp / 'w2'), '--json']) == 0
     assert git(lane.repo, 'rev-parse', '--verify', 'team/cli1')
-    assert assert_line_count() < 480
-
-
-def assert_line_count():
-    return len(Path(hive_team.__file__).read_text(encoding='utf-8').splitlines())
-
+    assert len(Path(hive_team.__file__).read_text(encoding='utf-8').splitlines()) < 480
 
 def test_sc04_new_bricks_are_ascii_lf_and_small():
     '''SC-04: new and modified bricks stay pure ASCII, LF only and under their line caps.'''

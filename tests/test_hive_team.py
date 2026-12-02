@@ -1,5 +1,6 @@
 '''Wave A2 Peer Team scenarios SC-01..SC-04: hive_team, hive_peer_mode, hive_enforcer, VERDICT: CHALLENGE in
 l1_launcher and l1_stop_hook, compact live memory in lessons_manager, and the hive_recall banner.'''
+import importlib
 import io
 import json
 import subprocess
@@ -10,16 +11,17 @@ from typing import Optional, TypeVar
 import pytest
 
 import hive_doctor
-import hive_enforcer
-import hive_peer_mode as hpm
-import hive_recall
-import hive_sterilization as hs
 import hive_team
-import l1_launcher
-import l1_post_verify
-import l1_stop_hook
 import lessons_manager as lm
 import telemetry_db
+
+hive_enforcer = importlib.import_module('hive_enforcer')
+hpm = importlib.import_module('hive_peer_mode')
+hive_recall = importlib.import_module('hive_recall')
+hs = importlib.import_module('hive_sterilization')
+l1_launcher = importlib.import_module('l1_launcher')
+l1_post_verify = importlib.import_module('l1_post_verify')
+l1_stop_hook = importlib.import_module('l1_stop_hook')
 
 SKILL_SCRIPTS = Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts'
 T = TypeVar('T')
@@ -345,10 +347,12 @@ def test_sc03_protected_paths_stay_shut_on_team_branch(repo, monkeypatch):
 
 def test_sc03_legacy_hitl_and_pure_ssot_intact():
     '''SC-03: HITL_REASON and the launcher/claude force_ask line are unchanged; hive_team.py is canonical only.'''
-    source = Path(hive_enforcer.__file__).read_text(encoding='utf-8')
+    source = Path(str(hive_enforcer.__file__)).read_text(encoding='utf-8')
     assert hive_enforcer.HITL_REASON.startswith('HUMAN-IN-THE-LOOP SHIELD: L0 cannot invoke Claude autonomously.')
     assert 'return {"decision": "force_ask", "reason": f"{HITL_REASON} Loop documents verified in: {project_dir}"}' in source
-    assert Path(hive_team.__file__).parent == Path(hs.HIVE_SCRIPTS_DIR).resolve()
+    live = Path(hs.HIVE_SCRIPTS_DIR).resolve()
+    assert hive_team.hive_team_worktree.primary_root(Path(hive_team.__file__).parent) == live
+    assert (live / 'hive_team.py').is_file()
     assert not (SKILL_SCRIPTS / 'hive_team.py').exists() and 'hive_team.py' in hive_doctor.CANONICAL_TOOLS
     assert 'hive_team.py' in hs.CANONICAL_HELPER_SCRIPTS
 

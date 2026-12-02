@@ -5,6 +5,7 @@ targets skip Levels 2-4 without running any tool, SC-03 a real ruff F821, a real
 failing targeted test each fail with POSIX diagnostics, and SC-04 missing tool binaries, timeouts, invalid
 workspaces and an unloadable or crashing arbiter fail closed without a traceback.
 '''
+import importlib
 import json
 import os
 import re
@@ -15,9 +16,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import hive_arbiter as ha
-import hive_sterilization as hs
-import l1_post_verify as pv
+import hive_team_worktree as htw
 import pytest
+
+hs = importlib.import_module('hive_sterilization')
+pv = importlib.import_module('l1_post_verify')
 
 ARBITER = Path(ha.__file__).resolve()
 POSIX_LINE = re.compile(r'^.+:\d+:\d+: \[FAIL\] \[ARBITER:\w+\] .+$')
@@ -72,11 +75,12 @@ def test_sc01_clean_module_and_passing_test_pass_levels_1_to_4(tmp_path):
 
 def test_sc01_sterilization_approves_canonical_arbiter():
     '''SC-01: L0 may run the canonical C:\\The_Hive\\scripts\\hive_arbiter.py from the terminal.'''
+    canonical = (Path(hs.HIVE_SCRIPTS_DIR) / 'hive_arbiter.py').resolve()
     approved = {folded(path) for path in hs.APPROVED_HELPER_PATHS}
-    assert folded(ARBITER) in approved and 'hive_arbiter.py' in hs.CANONICAL_HELPER_SCRIPTS
-    assert folded(Path(hs.HIVE_SCRIPTS_DIR) / 'hive_arbiter.py') == folded(ARBITER)
-    assert hs.check_terminal_sterilization('python %s %s --json' % (ARBITER, ARBITER.parent)) is None
-    mirror = Path(pv.__file__).resolve().parent / 'hive_arbiter.py'
+    assert folded(canonical) in approved and 'hive_arbiter.py' in hs.CANONICAL_HELPER_SCRIPTS
+    assert htw.primary_root(ARBITER.parent) == canonical.parent and canonical.is_file()
+    assert hs.check_terminal_sterilization('python %s %s --json' % (canonical, canonical.parent)) is None
+    mirror = Path(str(pv.__file__)).resolve().parent / 'hive_arbiter.py'
     assert not mirror.exists()
 
 
