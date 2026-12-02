@@ -35,6 +35,7 @@ URL_GLOB_IN_RAW_RE = re.compile(
     r'https?://[^\s\'"]*[{}()]|https?://(?!\[::1\])[^\s\'"]*[\[\]]',
     re.IGNORECASE,
 )
+SHELL_EXPANSION_RE = re.compile(r'[\$`]|@[({]')
 LOOPBACK_HOSTS = frozenset(('localhost', '127.0.0.1', '::1'))
 BLOCKED_LOOPBACK_PORTS = frozenset((2375, 2376, 2377, 8001))
 
@@ -183,28 +184,13 @@ def _iwr_loopback_ok(args: Sequence[str]) -> bool:
     return url_count >= 1
 
 
-def _has_shell_expansion(text: str) -> bool:
-    '''True when $, backtick, @( or @{ appears outside single-quoted text (blocks word-splitting/array expansion).'''
-    in_single, i, n = False, 0, len(text)
-    while i < n:
-        ch = text[i]
-        if in_single:
-            in_single = (ch != "'")
-        elif ch == "'":
-            in_single = True
-        elif ch in ('$', '`') or (ch == '@' and i + 1 < n and text[i + 1] in ('(', '{')):
-            return True
-        i += 1
-    return False
-
-
 def is_safe_loopback_http(head: str, raw_tokens: Sequence[str], raw_cmdline: str) -> bool:
     '''Returns True only when a mutating curl/wget/iwr command safely targets loopback with allowlisted flags.'''
     raw = str(raw_cmdline or '')
     if PROXY_NAME_RE.search(raw) or ENV_MUTATE_RE.search(raw) or URL_GLOB_IN_RAW_RE.search(raw):
         return False
     if head in ('curl', 'wget') and (
-            _has_shell_expansion(raw) or any((not is_whole_quoted(tok)) and ',' in tok for tok in raw_tokens)):
+            SHELL_EXPANSION_RE.search(raw) or any((not is_whole_quoted(tok)) and ',' in tok for tok in raw_tokens)):
         return False
     raw_args = [unquote_token(tok) for tok in raw_tokens]
     if head == 'curl':

