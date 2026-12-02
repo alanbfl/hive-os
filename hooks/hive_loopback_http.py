@@ -17,7 +17,7 @@ from typing import Sequence
 from urllib.parse import urlsplit
 
 from hive_deploy_verbs import is_whole_quoted, unquote_token
-from hive_shell_text import blank_quoted_spans
+from hive_shell_text import blank_quoted_spans, strip_shell_comments
 
 PROXY_NAME_RE = re.compile(
     r'\b(?:https?|ftp|all|no)_proxy\b|\bcurl_home\b|\bwgetrc\b|\bxdg_config_home\b',
@@ -207,6 +207,7 @@ def is_safe_loopback_http(head: str, raw_tokens: Sequence[str], raw_cmdline: str
     if head in ('curl', 'wget') and (
         SHELL_EXPANSION_RE.search(raw)
         or UNQUOTED_EXPANSION_RE.search(blank_quoted_spans(raw))
+        or UNQUOTED_EXPANSION_RE.search(blank_quoted_spans(strip_shell_comments(raw)))
         or _has_unquoted_split_or_glob(raw_tokens)
     ):
         return False

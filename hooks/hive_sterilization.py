@@ -3,7 +3,7 @@ import os
 import re
 
 from hive_common import deny, fold
-from hive_shell_text import join_line_continuations, split_statements, strip_shell_comments
+from hive_shell_text import join_line_continuations, split_statements, split_statements_all, strip_shell_comments
 
 # Source-file extensions L0 must never create or mutate from the terminal (documents .md/.txt are deliberately excluded).
 CODE_FILE_EXT_GROUP = (
@@ -88,7 +88,7 @@ def is_genuine_pytest(cmdline):
 
 def has_unapproved_interpreter(cmdline):
     """True when any statement (or backtick sub-segment) runs an interpreter that is neither helper nor pytest."""
-    for stmt in split_statements(cmdline):
+    for stmt in split_statements_all(cmdline):
         for seg in stmt.split('`'):
             if re.search(RAW_INTERP_REGEX, without_helper_runs(seg), re.IGNORECASE) and not is_statement_pytest(seg):
                 return True

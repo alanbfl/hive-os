@@ -16,25 +16,18 @@ def join_line_continuations(cmdline: str) -> str:
     return LINE_CONT_RE.sub('', str(cmdline or ''))
 
 
-def blank_quoted_spans(cmdline: str) -> str:
-    '''Replaces matched single- and double-quoted spans with spaces so unquoted syntax can be scanned safely.
-
-    Single quotes are literal (POSIX); double quotes honor backslash escapes (\\\\ and \\"); outside quotes
-    escaped quote pairs (\\\\, \\', \\") are skipped so an escaped apostrophe cannot open a fake quote.
-    Unclosed quotes are left unblanked (fail-closed).
-    '''
-    text = str(cmdline or '')
+def _blank_quoted_line(line: str) -> str:
     out: List[str] = []
-    i, n = 0, len(text)
+    i, n = 0, len(line)
     while i < n:
-        ch = text[i]
-        if ch == '\\' and i + 1 < n and text[i + 1] in ('\\', "'", '"'):
+        ch = line[i]
+        if ch == '\\' and i + 1 < n and line[i + 1] in ('\\', "'", '"'):
             out.append('  ')
             i += 2
         elif ch == "'":
-            end = text.find("'", i + 1)
+            end = line.find("'", i + 1)
             if end == -1:
-                out.append(text[i:])
+                out.append(line[i:])
                 break
             out.append(' ' * (end - i + 1))
             i = end + 1
@@ -42,15 +35,15 @@ def blank_quoted_spans(cmdline: str) -> str:
             j = i + 1
             closed = False
             while j < n:
-                if text[j] == '\\' and j + 1 < n:
+                if line[j] == '\\' and j + 1 < n:
                     j += 2
                     continue
-                if text[j] == '"':
+                if line[j] == '"':
                     closed = True
                     break
                 j += 1
             if not closed:
-                out.append(text[i:])
+                out.append(line[i:])
                 break
             out.append(' ' * (j - i + 1))
             i = j + 1
@@ -58,6 +51,16 @@ def blank_quoted_spans(cmdline: str) -> str:
             out.append(ch)
             i += 1
     return ''.join(out)
+
+
+def blank_quoted_spans(cmdline: str) -> str:
+    '''Replaces same-line matched single- and double-quoted spans with spaces so unquoted syntax can be scanned.
+
+    Single quotes are literal (POSIX); double quotes honor backslash escapes (\\\\ and \\"); outside quotes
+    escaped quote pairs (\\\\, \\', \\") are skipped. Spans never cross line breaks; unclosed quotes stay visible.
+    '''
+    parts = re.split(r'(\r?\n|\r)', str(cmdline or ''))
+    return ''.join(p if p in ('\n', '\r', '\r\n') else _blank_quoted_line(p) for p in parts)
 
 
 def strip_shell_comments(cmdline: str) -> str:
@@ -129,3 +132,16 @@ def split_statements(cmd: str) -> List[str]:
         i += 1
     seg = ''.join(buf).strip()
     return stmts + ([seg] if seg else [])
+
+
+def split_statements_all(cmd: str) -> List[str]:
+    '''Returns split_statements(cmd), plus per-line statements when heredocs or PowerShell here-strings appear.'''
+    stmts = split_statements(cmd)
+    if ('\n' in cmd or '\r' in cmd) and ('<<' in cmd or "@'" in cmd or '@"' in cmd):
+        seen = set(stmts)
+        for line in cmd.splitlines():
+            for seg in split_statements(line):
+                if seg not in seen:
+                    seen.add(seg)
+                    stmts.append(seg)
+    return stmts

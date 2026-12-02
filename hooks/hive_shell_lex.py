@@ -22,7 +22,7 @@ from hive_deploy_verbs import (
     WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO, WRAPPER_VAL_FLAGS, base_cmd, deescape_arg,
     is_whole_quoted, match_deploy_glob, unquote_token)
 from hive_loopback_http import is_safe_loopback_http
-from hive_shell_text import join_line_continuations, split_statements, strip_shell_comments
+from hive_shell_text import join_line_continuations, split_statements, split_statements_all, strip_shell_comments
 
 
 def has_ambiguous_quoting(raw: str) -> Optional[str]:
@@ -340,7 +340,7 @@ def classify_commands(raw_cmdline: str) -> Dict[str, object]:
             m = pat.search(view)
             if m:
                 return _res('DENY_ENV', 'mutating sensitive remote/SSH config or env (%s) is forbidden' % m.group(0).strip())
-        for stmt in split_statements(view):
+        for stmt in split_statements_all(view):
             for tok_list in _unwrap_tokens(tokenize(stmt), 0, dyn_notes):
                 key = tuple(tok_list)
                 if key not in seen:
