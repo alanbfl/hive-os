@@ -3,7 +3,7 @@ import os
 import re
 
 from hive_common import deny, fold
-from hive_shell_text import strip_shell_comments
+from hive_shell_text import split_statements, strip_shell_comments
 
 # Source-file extensions L0 must never create or mutate from the terminal (documents .md/.txt are deliberately excluded).
 CODE_FILE_EXT_GROUP = (
@@ -36,8 +36,12 @@ HIVE_ENV_WRITE_REGEXES = (
 )
 # Any raw interpreter run (scripts included); permitted only for a genuine pytest invocation or an approved helper script.
 RAW_INTERP_REGEX = r'\b(?:python3?|node|nodejs|deno|bun)(?:\.exe)?\b'
-# A genuine pytest invocation: at a statement boundary or via `-m pytest`. A trailing `# pytest` comment cannot satisfy this.
-PYTEST_INVOKE_REGEX = r'(?:^|[;&|`]|-m\s+)\s*(?:py\.test|pytest)\b'
+# A genuine pytest invocation at statement head: `pytest`, `py.test`, or `python -m pytest`.
+PYTEST_INVOKE_REGEX = (
+    r'^\s*(?:(?:&|\.)\s+)?(?:(?:py\.test|pytest)(?:\.exe)?'
+    r'|(?:(?:["\']?[^\s"\']*[\\/])?python3?(?:\.exe)?["\']?\s+-m\s+(?:py\.test|pytest)))(?=\s|$)'
+)
+ESCAPED_QUOTE_RE = re.compile(r'[`\\]"')
 
 # Helper scripts L0 may run, pinned to their live location: skill-native scripts in their skill directory and the
 # canonical Hive tools in the single Hive scripts directory (HIVE_SCRIPTS_DIR, else HIVE_ROOT\scripts).
@@ -70,8 +74,25 @@ ZERO_TRUST_HANDOFF_REASON = (
 )
 
 
+def is_statement_pytest(stmt):
+    return bool(re.search(PYTEST_INVOKE_REGEX, str(stmt or ""), re.IGNORECASE))
+
 def is_genuine_pytest(cmdline):
-    return bool(re.search(PYTEST_INVOKE_REGEX, cmdline, re.IGNORECASE))
+    stmts = split_statements(strip_shell_comments(cmdline))
+    found = False
+    for stmt in stmts:
+        if is_statement_pytest(stmt):
+            found = True
+        elif re.search(RAW_INTERP_REGEX, without_helper_runs(stmt), re.IGNORECASE):
+            return False
+    return found
+
+def has_unapproved_interpreter(cmdline):
+    """True when any statement runs a raw interpreter that is neither an approved helper nor a pytest call."""
+    for stmt in split_statements(cmdline):
+        if re.search(RAW_INTERP_REGEX, without_helper_runs(stmt), re.IGNORECASE) and not is_statement_pytest(stmt):
+            return True
+    return False
 
 def read_only_reconciler(cmdline, match):
     """True when the shell statement holding a reconciler run carries both `reconcile` and `--no-heal`."""
@@ -92,10 +113,16 @@ def without_helper_runs(cmdline):
     return re.sub(HELPER_RUN_REGEX, blank, cmdline, flags=re.IGNORECASE)
 
 def check_terminal_sterilization(cmdline):
-    """Denies every terminal channel for writing or mutating source code. Comments are stripped first."""
-    cmd = strip_shell_comments(cmdline)
+    """Denies every terminal channel for writing or mutating source code.
 
-    if re.search(REDIRECT_TO_CODE_REGEX, cmd, re.IGNORECASE):
+    Deny rules inspect both raw and comment-stripped text (so comment-stripper quirks can never bypass).
+    Allow-side evidence (pytest, approved helpers) inspects stripped statements one by one.
+    """
+    raw = str(cmdline or "")
+    stripped = strip_shell_comments(raw)
+    views = (raw, stripped)
+
+    if any(re.search(REDIRECT_TO_CODE_REGEX, v, re.IGNORECASE) for v in views):
         return deny(STERILIZATION_REASON + "shell redirection (>, >>) writing a source file is forbidden.")
 
     for pattern, label in (
@@ -103,20 +130,22 @@ def check_terminal_sterilization(cmdline):
         (TEE_TO_CODE_REGEX, "tee writing a source file"),
         (PS_WRITE_TO_CODE_REGEX, "an inline file-writing invocation (Set-Content/Out-File/WriteAllBytes/open().write) targeting a source file"),
     ):
-        if re.search(pattern, cmd, re.IGNORECASE):
+        if any(re.search(pattern, v, re.IGNORECASE) for v in views):
             return deny(STERILIZATION_REASON + label + " is forbidden.")
 
-    if any(re.search(pattern, cmd, re.IGNORECASE) for pattern in HIVE_ENV_WRITE_REGEXES):
+    if any(re.search(pattern, v, re.IGNORECASE) for v in views for pattern in HIVE_ENV_WRITE_REGEXES):
         return deny(STERILIZATION_REASON + "persistent environment-variable writes (setx, SetEnvironmentVariable, reg add) targeting HIVE_* are forbidden.")
 
-    if re.search(HIVE_EVAL_WRITE_REGEX, cmd, re.IGNORECASE):
+    if any(re.search(HIVE_EVAL_WRITE_REGEX, v, re.IGNORECASE) for v in views):
         return deny(STERILIZATION_REASON + "hive_eval.py --out and --mode live write files; L0 runs hive_eval.py read-only.")
 
-    if re.search(INLINE_INTERP_REGEX, cmd, re.IGNORECASE):
+    if any(re.search(INLINE_INTERP_REGEX, v, re.IGNORECASE) for v in views):
         return deny(STERILIZATION_REASON + "raw `python -c` / `node -e` execution is forbidden (it is the classic code-mutation backdoor).")
 
-    # Any other raw interpreter run (scripts) is forbidden unless it is a genuine, isolated pytest run or an approved helper.
-    if re.search(RAW_INTERP_REGEX, without_helper_runs(cmd), re.IGNORECASE) and not is_genuine_pytest(cmd):
+    # Every statement running a raw interpreter must itself be a genuine pytest call or an approved helper run.
+    if has_unapproved_interpreter(stripped):
+        return deny(ZERO_TRUST_HANDOFF_REASON)
+    if raw != stripped and ESCAPED_QUOTE_RE.search(raw) and has_unapproved_interpreter(raw):
         return deny(ZERO_TRUST_HANDOFF_REASON)
 
     return None

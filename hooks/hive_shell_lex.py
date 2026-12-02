@@ -14,12 +14,14 @@ from hive_deploy_verbs import (
     ALWAYS_REMOTE_HEADS, BASH_C_CLUSTER_RE, BASH_VAR_HEAD_RE, CMD_VAR_EXP_RE, CURL_LONG_DATA_FLAGS,
     DEPLOY_SCRIPTS, DEPLOY_SCRIPT_PREFIXES, DOCKER_COMPOSE_MUTATE, DOCKER_DIR_SUBS, DOCKER_MUTATE,
     DYNAMIC_HEADS, DYNAMIC_TEXT_PATTERNS, ENCODED_PS_FLAGS, ENV_ASSIGN_PATTERNS,
-    F1_ALWAYS_DEPLOY_BINS, HTTP_MUTATE_RE, IWR_BINS, IWR_BODY_FLAGS, IWR_METHOD_FLAGS, PKG_RUNNERS,
-    POSIX_ASSIGN_RE, PS_CMD_FLAGS, PS_REMOTE_FLAGS, PS_VAL_FLAGS, RAW_DEPLOY_TOKEN_RE,
-    REMOTE_RSYNC_RE, REMOTE_SHELL_BINS, SCRIPT_RUNNERS, SHELL_BINS, SHELL_META_RE, SHELL_PIPE_RE,
-    SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO, SYSTEMCTL_MUTATE, TOKEN_RE, WGET_DATA_FLAGS,
-    WIN_DRIVE_RE, WRANGLER_DIR, WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO, WRAPPER_VAL_FLAGS,
-    base_cmd, deescape_arg, is_whole_quoted, match_deploy_glob, unquote_token)
+    F1_ALWAYS_DEPLOY_BINS, HTTP_MUTATE_RE, IWR_BINS, IWR_BODY_FLAGS, IWR_CUSTOM_METHOD_FLAGS,
+    IWR_METHOD_FLAGS, IWR_READ_METHODS, PKG_RUNNERS, POSIX_ASSIGN_RE, PS_CMD_FLAGS, PS_REMOTE_FLAGS,
+    PS_VAL_FLAGS, RAW_DEPLOY_TOKEN_RE, REMOTE_RSYNC_RE, REMOTE_SHELL_BINS, SCRIPT_RUNNERS,
+    SHELL_BINS, SHELL_META_RE, SHELL_PIPE_RE, SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO,
+    SYSTEMCTL_MUTATE, TOKEN_RE, WGET_DATA_PREFIXES, WGET_METHOD_FLAGS, WIN_DRIVE_RE, WRANGLER_DIR,
+    WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO, WRAPPER_VAL_FLAGS, base_cmd, deescape_arg,
+    is_whole_quoted, match_deploy_glob, unquote_token)
+from hive_loopback_http import is_safe_loopback_http
 from hive_shell_text import split_statements, strip_shell_comments
 
 
@@ -218,8 +220,7 @@ def _match_sub(subs: Sequence[str], singles: frozenset, pairs: frozenset, triple
 
 def _curl_mutates(args: Sequence[str], lows: Sequence[str]) -> bool:
     for i, (ra, la) in enumerate(zip(args, lows, strict=True)):
-        if la in CURL_LONG_DATA_FLAGS or la.startswith(('--data=', '--data-raw=', '--data-binary=', '--data-urlencode=',
-                                                        '--form=', '--upload-file=', '--json=')):
+        if any(la == flag or la.startswith(flag + '=') for flag in CURL_LONG_DATA_FLAGS):
             return True
         if (la == '--request' and i + 1 < len(lows) and HTTP_MUTATE_RE.match(lows[i + 1])) or (
                 la.startswith('--request=') and HTTP_MUTATE_RE.match(la.split('=', 1)[1])):
@@ -236,10 +237,37 @@ def _curl_mutates(args: Sequence[str], lows: Sequence[str]) -> bool:
     return False
 
 
-def _classify_one(tokens: List[str]) -> Optional[dict]:
+def _wget_mutates(lows: Sequence[str]) -> bool:
+    for i, arg in enumerate(lows):
+        flag, has_eq, val = arg.partition('=')
+        if any(flag.startswith(prefix) for prefix in WGET_DATA_PREFIXES):
+            return True
+        if flag in WGET_METHOD_FLAGS:
+            method = val if has_eq else (lows[i + 1] if i + 1 < len(lows) else '')
+            if HTTP_MUTATE_RE.match(method):
+                return True
+    return False
+
+
+def _iwr_mutates(lows: Sequence[str]) -> bool:
+    for i, arg in enumerate(lows):
+        parts = re.split(r'[:=]', arg, maxsplit=1)
+        flag = parts[0]
+        if flag in IWR_BODY_FLAGS:
+            return True
+        val = parts[1] if len(parts) > 1 else (lows[i + 1] if i + 1 < len(lows) else '')
+        if flag in IWR_METHOD_FLAGS and HTTP_MUTATE_RE.match(val):
+            return True
+        if flag in IWR_CUSTOM_METHOD_FLAGS and val and val not in IWR_READ_METHODS:
+            return True
+    return False
+
+
+def _classify_one(tokens: List[str], raw_cmdline: str = '') -> Optional[dict]:
     if not tokens:
         return None
-    head, args = base_cmd(tokens[0]), [deescape_arg(t) for t in tokens[1:]]
+    head, raw_args = base_cmd(tokens[0]), [unquote_token(t) for t in tokens[1:]]
+    args = [deescape_arg(t) for t in tokens[1:]]
     lows = [a.lower() for a in args]
     if head in REMOTE_SHELL_BINS:
         return _hit(head, tokens, is_ssh=(head == 'ssh'))
@@ -279,15 +307,11 @@ def _classify_one(tokens: List[str]) -> Optional[dict]:
         verb = next((s for s in _non_flag_args(lows, SUB_VAL_FLAGS['systemctl']) if s in SYSTEMCTL_MUTATE), None)
         return _hit('systemctl ' + (verb or 'remote'), tokens) if (remote or verb) else None
     if head == 'curl' and _curl_mutates(args, lows):
-        return _hit('curl', tokens)
-    if head == 'wget' and any(a.split('=', 1)[0] in WGET_DATA_FLAGS
-                              or (a.startswith('--method=') and HTTP_MUTATE_RE.match(a.split('=', 1)[1])) for a in lows):
-        return _hit('wget', tokens)
-    if head in IWR_BINS and any(
-            p[0] in IWR_BODY_FLAGS or (p[0] in IWR_METHOD_FLAGS and HTTP_MUTATE_RE.match(
-                p[1] if len(p) > 1 else (lows[i + 1] if i + 1 < len(lows) else '')))
-            for i, a in enumerate(lows) for p in (re.split(r'[:=]', a, maxsplit=1),)):
-        return _hit(head, tokens)
+        return None if is_safe_loopback_http(head, raw_args, raw_cmdline) else _hit('curl', tokens)
+    if head == 'wget' and _wget_mutates(lows):
+        return None if is_safe_loopback_http(head, raw_args, raw_cmdline) else _hit('wget', tokens)
+    if head in IWR_BINS and _iwr_mutates(lows):
+        return None if is_safe_loopback_http(head, raw_args, raw_cmdline) else _hit(head, tokens)
     if head in SCRIPT_RUNNERS:
         subs = _non_flag_args(lows, SUB_VAL_FLAGS['npm'])
         if 'publish' in subs:
@@ -323,7 +347,7 @@ def classify_commands(raw_cmdline: str) -> Dict[str, object]:
     enc = next((msg for msg in (_is_encoded_ps(t) for t in all_tokens) if msg), None)
     if enc:
         return _res('DENY_ENCODED', enc)
-    matched = [item for item in (_classify_one(t) for t in all_tokens) if item is not None]
+    matched = [item for item in (_classify_one(t, raw) for t in all_tokens) if item is not None]
     if not matched and SHELL_PIPE_RE.search(raw) and raw_contains_deploy_token(raw) and any(
             t and base_cmd(t[0]) in SHELL_BINS for t in all_tokens):
         matched.append(_hit('shell-pipe-deploy', []))

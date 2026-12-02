@@ -5,36 +5,60 @@ to avoid circular imports and keep each hook brick cleanly under 400 lines.
 '''
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 
 def strip_shell_comments(cmdline: str) -> str:
-    '''Removes unquoted # ... comments from each line so a fake tag (e.g. # pytest) cannot satisfy any check.'''
-    cleaned_lines: List[str] = []
-    for line in str(cmdline or '').split('\n'):
-        out: List[str] = []
-        quote = None
-        for ch in line:
-            if quote:
+    '''Strips unquoted PowerShell <# ... #> block comments and whitespace-bounded # line comments.
+
+    Preserves mid-word # (e.g. a#b, URL fragments) and does NOT treat backslash-quote as an escape
+    inside double quotes (matching PowerShell semantics so "x\\" closes the string). Honors PowerShell
+    backtick-quote (`") inside double quotes.
+    '''
+    text = str(cmdline or '')
+    out: List[str] = []
+    quote: Optional[str] = None
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if quote == '"' and ch == '`' and i + 1 < n and text[i + 1] == '"':
                 out.append(ch)
-                if ch == quote:
-                    quote = None
-            elif ch in ('"', "'"):
-                quote = ch
-                out.append(ch)
-            elif ch == '#':
+                out.append(text[i + 1])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+        elif ch == '<' and i + 1 < n and text[i + 1] == '#':
+            end = text.find('#>', i + 2)
+            if end == -1:
                 break
-            else:
-                out.append(ch)
-        cleaned_lines.append(''.join(out))
-    return '\n'.join(cleaned_lines)
+            out.append(' ')
+            i = end + 2
+        elif ch == '#' and (i == 0 or text[i - 1].isspace() or text[i - 1] in ';|&({'):
+            nl = text.find('\n', i)
+            if nl == -1:
+                break
+            out.append('\n')
+            i = nl + 1
+        else:
+            out.append(ch)
+            i += 1
+    return ''.join(out)
 
 
 def split_statements(cmd: str) -> List[str]:
     '''Splits cmd on unquoted separators and PowerShell grouping chars (; && || | newline ( ) { }).'''
     stmts: List[str] = []
     buf: List[str] = []
-    quote = None
+    quote: Optional[str] = None
     i, n = 0, len(cmd)
     while i < n:
         ch = cmd[i]

@@ -232,3 +232,14 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
                 rb_fields.get('ROLLBACK_CMD', '').strip()[:120], normalized_cmd)
         ),
     }
+
+
+def l1_bash_deploy_decision(raw_cmdline: str, cwd: Optional[str] = None) -> str:
+    '''Adapter for Claude Code PreToolUse (Bash / PowerShell): blocks every deny and force_ask (exit 2).'''
+    decision = deploy_command_decision(raw_cmdline, cwd)
+    if decision is None:
+        return ''
+    reason = str(decision.get('reason') or 'remote deploy or unverifiable dynamic command blocked in Claude')
+    if decision.get('decision') == 'force_ask':
+        return 'CLAUDE PRE-TOOL DEPLOY GATE (headless block; hand back to Alan/L0): ' + reason
+    return reason
