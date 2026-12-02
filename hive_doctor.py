@@ -200,6 +200,25 @@ def check_canonical_tools(hive_root: str, home_dir: str) -> List[str]:
     return findings
 
 
+def check_hook_mirror_drift(hive_root: str, home_dir: str) -> List[str]:
+    """Flag any hook file present in both scripts/hooks and ~/.gemini/antigravity whose LF-normalized bytes differ."""
+    bundled = os.path.join(hive_root, 'scripts', 'hooks')
+    legacy = os.path.join(home_dir, *ANTIGRAVITY_REL)
+    if not (os.path.isdir(bundled) and os.path.isdir(legacy)):
+        return []
+    findings: List[str] = []
+    for name in sorted(os.listdir(bundled)):
+        if not name.endswith('.py'):
+            continue
+        src, dst = os.path.join(bundled, name), os.path.join(legacy, name)
+        if not (os.path.isfile(src) and os.path.isfile(dst)):
+            continue
+        with open(src, 'rb') as first, open(dst, 'rb') as second:
+            if first.read().replace(b'\r\n', b'\n') != second.read().replace(b'\r\n', b'\n'):
+                findings.append(diag(dst, 'HOOK_MIRROR_DRIFT', 'legacy hook copy differs from ' + src))
+    return findings
+
+
 def check_index(builder: ModuleType, hive_root: str, home_dir: str) -> List[str]:
     """Verify INDEX.md is in sync and under budget through index_builder.run."""
     report = builder.run(hive_root, check=True, skills_dir=os.path.join(home_dir, *SKILLS_REL))
@@ -236,6 +255,7 @@ def run_doctor(hive_root: str, home_dir: str, check_subprojects: bool = True) ->
         'prompt_hygiene': check_hygiene(linter, home),
         'constitution_parity': check_constitution_parity(home),
         'canonical_tools': check_canonical_tools(root, home),
+        'hook_mirrors': check_hook_mirror_drift(root, home),
         'index_health': check_index(builder, root, home),
         'onboarded_subprojects': None,
     }

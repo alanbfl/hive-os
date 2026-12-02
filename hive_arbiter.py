@@ -15,8 +15,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import hive_team_worktree
-
 HOME = os.path.expanduser('~')
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 GEMINI_DIR = os.path.join(HOME, '.gemini')
@@ -39,6 +37,7 @@ RUFF_LINE = re.compile(r'^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): (?P<msg>.+)$
 TSC_LINE = re.compile(r'^(?P<file>.+?)\((?P<line>\d+),(?P<col>\d+)\): error (?P<msg>.+)$')
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
+import hive_paths
 import hive_test_ratchet as ratchet
 PY_TEST, JS_TEST_SUFFIXES, JS_TEST_DECL = ratchet.PY_TEST, ratchet.JS_TEST_SUFFIXES, ratchet.JS_TEST_DECL
 SKIP_MARKS, SKIP_CALLS, RATCHET_HINT = ratchet.SKIP_MARKS, ratchet.SKIP_CALLS, ratchet.RATCHET_HINT
@@ -177,7 +176,7 @@ def pyright_config(workspace, py_files):
     parents = [os.path.dirname(path) for path in py_files]
     extra = [workspace, os.path.join(workspace, 'src'), os.path.join(workspace, 'hooks')] + parents + [
         os.path.dirname(path) for path in parents]
-    hive_root = str(hive_team_worktree.resolve_hive_root(Path(SCRIPTS_DIR)))
+    hive_root = str(hive_paths.resolve_hive_root(Path(SCRIPTS_DIR)))
     worktree_scripts = os.path.normcase(os.path.join(hive_root, '.worktrees', 'scripts-'))
     roots = tuple(os.path.normcase(root) + os.sep for root in (SCRIPTS_DIR, GEMINI_DIR)) + (worktree_scripts,)
     extra += [SCRIPTS_DIR] + (list(HIVE_OS_DIRS) if any(

@@ -8,12 +8,15 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from hive_paths import resolve_hive_root
 from hive_team_git import (CODE_EXTS, TEAM_PREFIX, TeamError, current_branch, git, git_z, require_workspace,
                            untracked_files, working_tree_changes)
 
+__all__ = ('resolve_hive_root',)
+
 DEFAULT_WORKTREES = Path(os.environ.get('HIVE_ROOT', r'C:\The_Hive')) / '.worktrees'
 HIVE_SECURITY_FILES = frozenset((
-    'hive_arbiter.py', 'hive_test_ratchet.py', 'hive_test_integrity.py', 'hive_suite.py',
+    'hive_arbiter.py', 'hive_paths.py', 'hive_test_ratchet.py', 'hive_test_integrity.py', 'hive_suite.py',
     'ui_quality_gate.py', 'error_sanitizer.py',
     'hive_enforcer.py', 'hive_git_guard.py', 'hive_sterilization.py', 'hive_peer_mode.py', 'hive_worktree_guard.py',
     'hive_common.py', 'hive_project.py', 'hive_governance.py', 'hive_order_gates.py', 'hive_os_reconciler.py',
@@ -59,29 +62,6 @@ def primary_root(root: Path) -> Path:
     '''The primary live checkout that owns root (root itself unless root is a linked worktree).'''
     git_dir, common = git_dirs(root)
     return Path(root).resolve() if git_dir == common else common.parent
-
-
-def resolve_hive_root(start_dir: Optional[Path] = None) -> Path:
-    '''Return HIVE_ROOT env or the polyrepo root without spawning git, resolving linked worktrees via .git/commondir.'''
-    override = os.environ.get('HIVE_ROOT')
-    if override:
-        return Path(override).resolve()
-    scripts_dir = Path(start_dir).resolve() if start_dir is not None else Path(__file__).resolve().parent
-    dot_git = scripts_dir / '.git'
-    if dot_git.is_file():
-        try:
-            text = dot_git.read_text(encoding='utf-8', errors='replace').strip()
-            if text.startswith('gitdir:'):
-                git_dir = Path(text.split(':', 1)[1].strip())
-                if not git_dir.is_absolute():
-                    git_dir = (scripts_dir / git_dir).resolve()
-                common_file = git_dir / 'commondir'
-                if common_file.is_file():
-                    rel = common_file.read_text(encoding='utf-8', errors='replace').strip()
-                    return (git_dir / rel).resolve().parent.parent
-        except OSError:
-            pass
-    return scripts_dir.parent
 
 
 def base_dirty(primary: Path) -> List[str]:

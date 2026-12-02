@@ -25,12 +25,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence
 
-import hive_team_worktree
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import hive_paths
 
 
 def resolve_hive_root() -> Path:
-    '''Return HIVE_ROOT env or the polyrepo root, delegating to hive_team_worktree.resolve_hive_root.'''
-    return hive_team_worktree.resolve_hive_root(Path(__file__).resolve().parent)
+    '''Return HIVE_ROOT env or the polyrepo root, delegating to hive_paths.resolve_hive_root.'''
+    return hive_paths.resolve_hive_root(Path(__file__).resolve().parent)
 
 
 HIVE_ROOT = resolve_hive_root()
