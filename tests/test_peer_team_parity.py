@@ -152,7 +152,7 @@ def test_sc01_finish_merge_after_force_ask_records_top15_lesson(repo, tmp_path):
     assert (code, result['verdict'], result['exit_code'], result['merged']) == (0, 'MERGED', 0, True)
     assert result['branch'] == branch and result['base_branch'] == 'main' and result['arbiter'] == 'PASS'
     assert result['changed_files'] == [app] and arbiter.calls == [[app]] and result['arbiter_findings'] == []
-    assert head(repo) == 'main' and git(repo, 'log', '-1', '--format=%s') == 'Merge team/ship into main'
+    assert head(repo) == 'main' and git(repo, 'log', '-1', '--format=%s') == 'relay ship'
     assert (repo / 'src' / 'app.py').read_text(encoding='ascii') == 'VALUE = 2\n'
     assert (hive_team.load_session(str(repo)) or {}).get('status') == 'MERGED'
     assert result['lesson_recorded']['action'] == 'ADDED' and result['lesson_recorded']['active_count'] <= 15
@@ -260,6 +260,7 @@ def test_sc03_dirty_merge_refused_and_force_ask_in_autonomous(repo, brief):
 def test_sc04_arbiter_failure_blocks_merge_and_reports_findings(repo, tmp_path):
     '''SC-04: Arbiter FAIL exits 1 with ARBITER_FAILED and findings, never merges and records no lesson.'''
     branch = relay_commit(repo, 'broken', 'VALUE = missing_name\n')
+    record_fresh_review(repo)
     main_before, live = git(repo, 'rev-parse', 'main'), tmp_path / 'hive'
     code, result = hive_team.finish_team_branch(str(repo), merge=True, lesson_topic='gate', lesson_text='never kept',
                                                 arbiter=Recorder(FAIL_REPORT), live_root=live)
@@ -293,7 +294,7 @@ def test_sc04_merge_conflict_aborts_cleanly_back_on_team_branch(repo):
     main_before = git(repo, 'rev-parse', 'main')
     record_fresh_review(repo)
     code, result = hive_team.finish_team_branch(str(repo), merge=True, arbiter=Recorder(PASS_REPORT))
-    assert (code, result['verdict'], result['merged']) == (1, 'MERGE_FAILED', False)
+    assert (code, result['verdict'], result['merged']) == (1, 'STALE_PEER_REVIEW', False)
     assert git(repo, 'rev-parse', 'main') == main_before and head(repo) == branch
     assert not (repo / '.git' / 'MERGE_HEAD').exists() and git(repo, 'status', '--porcelain') == ''
 

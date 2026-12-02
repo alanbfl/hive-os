@@ -1,29 +1,73 @@
-'''Finish brick of The Hive Peer Team: arbiter-verifies a team/* branch, runs the cross-file Test-Count Ratchet and
-the full-repo regression suite on any change, gates the merge on a fresh peer review, records a live lesson and
+'''Finish brick of The Hive Peer Team: gates a team/* branch on peer review (Lane A read-only AGREE or Lane B
+Claude edit plus Gemini audit) BEFORE any verifier runs, then arbiter-verifies it, runs the cross-file Test-Count
+Ratchet, the AST test-integrity anti-cheat and the full-repo regression suite, records a live lesson and fast-forward
 merges.
 
 hive_team.py re-exports record_lesson, merge_into_base and finish_team_branch. The session and arbiter wiring of
 hive_team (load_session, save_session, default_arbiter, exit codes, status names) is resolved at call time, so this
-brick has no top-level import cycle with hive_team.
+brick has no top-level import cycle with hive_team. Verifiers load only from the directory holding this file.
 '''
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from hive_team_git import (SCRATCH_PREFIX, TeamError, all_changed_files, apply_test_ratchet, changed_code_files, git,
-                          git_lines, head_tree, require_team_branch, require_workspace, resolve_base,
-                          working_tree_hash)
+import hive_team_audit
+import hive_team_worktree
+from hive_team_git import (SCRATCH_PREFIX, TeamError, all_changed_files, changed_code_files, git, git_lines, head_tree,
+                          require_team_branch, require_workspace, resolve_base, working_tree_hash)
 
 Arbiter = Callable[[str, List[str]], dict]
 SuiteRunner = Callable[[str, str, bool], dict]
 SKIPPED_SUITE = {'verdict': 'SKIPPED', 'findings': [], 'warnings': [], 'skipped_count': 0}
+LIVE_DIR = Path(__file__).resolve().parent
+VERIFIERS = ('hive_test_ratchet', 'hive_test_integrity', 'hive_suite', 'hive_arbiter')
 
 
 def team():
     '''Returns the hive_team module, imported on first use to avoid a top-level import cycle.'''
     return importlib.import_module('hive_team')
+
+
+def under(path: str, folder: Path) -> bool:
+    try:
+        Path(path or '.').resolve().relative_to(folder)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def live_import(name: str, workspace: Path):
+    '''Loads <LIVE_DIR>/<name>.py, never a same-named module from the workspace under review or the cwd.'''
+    target = LIVE_DIR / (name + '.py')
+    cached = sys.modules.get(name)
+    if cached is not None and Path(getattr(cached, '__file__', None) or '').resolve() == target.resolve():
+        return cached
+    spec = importlib.util.spec_from_file_location(name, str(target))
+    if spec is None or spec.loader is None:
+        raise TeamError('verifier not found: %s' % target, 1)
+    module, saved, previous = importlib.util.module_from_spec(spec), list(sys.path), cached
+    sys.path[:] = [str(LIVE_DIR)] + [p for p in saved if p not in ('', '.') and Path(p).resolve() != LIVE_DIR
+                                      and not under(p, workspace)]
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+        raise
+    finally:
+        sys.path[:] = saved
+    return module
+
+
+def load_verifiers(workspace: Path) -> dict:
+    return {name: live_import(name, Path(workspace).resolve()) for name in VERIFIERS}
 
 
 def record_lesson(root: Path, topic: Optional[str], text: Optional[str], source: str,
@@ -39,17 +83,11 @@ def record_lesson(root: Path, topic: Optional[str], text: Optional[str], source:
 
 
 def merge_into_base(root: Path, branch: str, base: str, result: Dict[str, object]) -> Tuple[int, dict]:
-    '''Merges branch into base with --no-ff; a failed merge is aborted and the team branch is checked out again.'''
+    '''Fast-forwards base to branch (DIRTY_BASE, STALE_PEER_REVIEW or MERGE_FAILED leave base untouched).'''
     host = team()
-    code, out = git(root, 'checkout', base)
-    if code == 0:
-        code, out = git(root, 'merge', '--no-ff', branch, '-m', 'Merge %s into %s' % (branch, base))
-        if code != 0 and git(root, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD')[0] == 0:
-            git(root, 'merge', '--abort')
-    if code != 0:
-        git(root, 'checkout', branch)
-        return host.EXIT_FAIL, dict(result, verdict='MERGE_FAILED', exit_code=host.EXIT_FAIL,
-                                    detail=' '.join(out.split())[:200] or 'git merge failed')
+    merged, verdict, detail = hive_team_worktree.merge_ff_only(root, branch, base)
+    if not merged:
+        return host.EXIT_FAIL, dict(result, verdict=verdict, exit_code=host.EXIT_FAIL, detail=detail)
     state = host.load_session(str(root))
     if state is not None:
         state['status'] = host.STATUS_MERGED
@@ -57,18 +95,24 @@ def merge_into_base(root: Path, branch: str, base: str, result: Dict[str, object
     return host.EXIT_OK, dict(result, verdict='MERGED', exit_code=host.EXIT_OK, merged=True)
 
 
-def latest_review(root: Path, merge: bool) -> Tuple[str, Optional[str], bool]:
-    '''(status, verdict, allow_edits) of the latest debate_log entry that reviewed the exact current tree (HEAD^{tree}
-    on a clean merge, else the filtered working tree hash). Status is FRESH on a match, STALE when entries exist but
-    none matches, else NONE. allow_edits is True unless the entry says strictly False (fail closed).'''
+def fresh_entries(root: Path, merge: bool) -> Tuple[str, List[dict]]:
+    '''(status, entries) of the Lane A debate_log entries that reviewed the exact current tree (HEAD^{tree} on a
+    clean merge, else the filtered working tree hash). Gemini audit entries are Lane B and never count here.'''
     state = team().load_session(str(root)) or {}
     log = [entry for entry in state.get('debate_log') or [] if isinstance(entry, dict)]
     if not log:
-        return 'NONE', None, False
+        return 'NONE', []
     tree = head_tree(root) if merge else working_tree_hash(root)
-    fresh = [entry for entry in log if tree and entry.get('reviewed_tree') == tree]
-    if not fresh:
-        return 'STALE', None, False
+    fresh = [entry for entry in log if tree and entry.get('reviewed_tree') == tree and not entry.get('reviewer')]
+    return ('FRESH', fresh) if fresh else ('STALE', [])
+
+
+def latest_review(root: Path, merge: bool) -> Tuple[str, Optional[str], bool]:
+    '''(status, verdict, allow_edits) of the latest fresh entry. Status is FRESH on a match, STALE when entries exist
+    but none matches, else NONE. allow_edits is True unless the entry says strictly False (fail closed).'''
+    status, fresh = fresh_entries(root, merge)
+    if status != 'FRESH':
+        return status, None, False
     return 'FRESH', str(fresh[-1].get('verdict')), fresh[-1].get('allow_edits') is not False
 
 
@@ -90,8 +134,36 @@ def record_override(root: Path, reason: str, verdict: Optional[str], live_root: 
 
 
 def run_suite(root: str, base: str, allow_test_deletion: bool) -> dict:
-    import hive_suite
-    return hive_suite.run_suite(root, base, allow_test_deletion)
+    return live_import('hive_suite', Path(root).resolve()).run_suite(root, base, allow_test_deletion)
+
+
+def gate_review(root: Path, base: str, override: Optional[str], result: dict) -> Optional[Tuple[int, dict]]:
+    '''Merge gate that runs before any verifier. Returns a failure (code, result) or None when approved by Lane A
+    (FRESH read-only AGREE with non-False hunk_citations_verified), Lane B (four guards) or an Alan override.'''
+    host = team()
+    review, verdict, edit_round = latest_review(root, True)
+    last = (fresh_entries(root, True)[1] or [{}])[-1]
+    result.update(peer_review=review, peer_verdict=verdict, peer_review_allow_edits=edit_round)
+
+    def fail(code: str, detail: Optional[str] = None) -> Tuple[int, dict]:
+        extra = {} if detail is None else {'detail': detail}
+        return host.EXIT_FAIL, dict(result, verdict=code, exit_code=host.EXIT_FAIL, **extra)
+    if review == 'FRESH' and verdict == 'AGREE' and not edit_round:
+        if last.get('hunk_citations_verified') is False:
+            return fail('HOLLOW_REVIEW', 'latest read-only review lacks verified hunk citations')
+        return None
+    ok, code, detail = hive_team_audit.lane_b_eligible(root, base)
+    if ok:
+        result.update(lane='B')
+        return None
+    if code != 'LANE_B_NOT_APPLICABLE':
+        return fail(code, detail)
+    if review != 'FRESH':
+        return fail('NO_PEER_DEBATE' if review == 'NONE' else 'STALE_PEER_REVIEW')
+    if not override:
+        return fail('PEER_DISAGREEMENT', disagreement_detail(verdict, edit_round))
+    result.update(override_disagreement=override, overridden_verdict=verdict)
+    return None
 
 
 def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optional[str] = None,
@@ -100,11 +172,12 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
                        live_root: Optional[Path] = None, allow_test_deletion: bool = False,
                        suite_runner: Optional[SuiteRunner] = None,
                        override_disagreement: Optional[str] = None) -> Tuple[int, dict]:
-    '''Arbiter-verifies a team/* branch against its base, records an optional live lesson and merges only on merge.
-    Any change against base runs the Arbiter on changed code, the cross-file Test-Count Ratchet (unless
-    allow_test_deletion) and the full-repo suite; a FAIL never merges. merge also needs a clean working tree outside
-    .scratchpad/ and a FRESH read-only AGREE peer review (NO_PEER_DEBATE, STALE_PEER_REVIEW or PEER_DISAGREEMENT
-    otherwise). override_disagreement (Alan's reason) lets only a FRESH non-AGREE or edit-round review merge.'''
+    '''Verifies a team/* branch against its base, records an optional live lesson and merges only on merge. merge
+    first needs a clean working tree outside .scratchpad/ and peer approval (NO_PEER_DEBATE, STALE_PEER_REVIEW,
+    PEER_DISAGREEMENT, HOLLOW_REVIEW or a Lane B code otherwise), so unreviewed branch code never executes. Then any
+    change runs the Arbiter, the Test-Count Ratchet and test integrity (unless allow_test_deletion) and the
+    full-repo suite; a FAIL never merges. override_disagreement (Alan's reason) lets only a FRESH non-AGREE or
+    edit-round review merge.'''
     host = team()
     root = require_workspace(workspace)
     branch = require_team_branch(root, 'finish')
@@ -121,11 +194,29 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
     if dirty:
         raise TeamError('finish --merge refused: uncommitted changes on %s: %s' % (branch, ', '.join(dirty[:10])))
     changed, files = all_changed_files(root, base), changed_code_files(root, base)
-    result: Dict[str, object] = {'branch': branch, 'base_branch': base, 'merged': False}
+    result: Dict[str, object] = {'branch': branch, 'base_branch': base, 'merged': False, 'expectation_changes': []}
+    if merge:
+        failure = gate_review(root, base, override, result)
+        if failure:
+            return failure
+    else:
+        review, peer_verdict, edit_round = latest_review(root, False)
+        result.update(peer_review=review, peer_verdict=peer_verdict, peer_review_allow_edits=edit_round)
     suite = dict(SKIPPED_SUITE)
     if changed:
+        verifiers = load_verifiers(root)
         report = (arbiter or host.default_arbiter)(str(root), files) if files else {'verdict': 'PASS', 'findings': []}
-        report = report if allow_test_deletion else apply_test_ratchet(root, files, report, base)
+        if report.get('verdict') == 'PASS' and not allow_test_deletion:
+            found = [item['posix'] for item in verifiers['hive_arbiter'].check_test_ratchet(str(root), list(files),
+                                                                                           base_ref=base)]
+            report = dict(report, verdict='FAIL', findings=list(report.get('findings') or []) + found) if found \
+                else report
+        if report.get('verdict') == 'PASS' and files:
+            integrity = verifiers['hive_test_integrity'].check_test_integrity(str(root), files, base,
+                                                                              allow_test_deletion)
+            result.update(expectation_changes=list(integrity['expectation_changes']))
+            if integrity['findings']:
+                report = dict(report, verdict='FAIL', findings=list(integrity['findings']))
         if report.get('verdict') != 'PASS':
             findings = [str(item) for item in report.get('findings') or []] or [
                 'arbiter verdict %s' % report.get('verdict', 'missing')]
@@ -137,17 +228,8 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
                   skipped_count=suite.get('skipped_count', 0))
     if suite.get('verdict') not in ('PASS', 'NONE', 'SKIPPED'):
         return host.EXIT_FAIL, dict(result, verdict='SUITE_FAILED', exit_code=host.EXIT_FAIL)
-    review, peer_verdict, edit_round = latest_review(root, merge)
-    result.update(peer_review=review, peer_verdict=peer_verdict, peer_review_allow_edits=edit_round)
-    if merge and review != 'FRESH':
-        return host.EXIT_FAIL, dict(result, verdict='NO_PEER_DEBATE' if review == 'NONE' else 'STALE_PEER_REVIEW',
-                                    exit_code=host.EXIT_FAIL)
-    if merge and (edit_round or peer_verdict != 'AGREE'):
-        if not override:
-            return host.EXIT_FAIL, dict(result, verdict='PEER_DISAGREEMENT', exit_code=host.EXIT_FAIL,
-                                        detail=disagreement_detail(peer_verdict, edit_round))
-        result.update(override_disagreement=override, overridden_verdict=peer_verdict,
-                      override_lesson=record_override(root, override, peer_verdict, live_root))
+    if result.get('override_disagreement'):
+        result['override_lesson'] = record_override(root, str(override), str(result['overridden_verdict']), live_root)
     stat = git_lines(root, 'diff', '--stat', base + '...HEAD') + git_lines(root, 'diff', '--stat', 'HEAD')
     result.update(changed_files=files, diff_stat='\n'.join(stat[:host.DIFF_STAT_LINES]), arbiter_findings=[],
                   arbiter='PASS' if files else 'SKIPPED',

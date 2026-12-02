@@ -261,6 +261,7 @@ def test_sc03_finish_merge_blocked_by_ratchet_unless_allowed(repo):
     write(repo / 'tests' / 'test_calc.py', NO_SUB)
     git(repo, 'commit', '-q', '-am', 'drop test_sub')
     main_before = git(repo, 'rev-parse', 'main')
+    record_fresh_review(repo)
 
     def arbiter(workspace, files):
         return dict(PASS_REPORT)
@@ -269,7 +270,6 @@ def test_sc03_finish_merge_blocked_by_ratchet_unless_allowed(repo):
     assert (code, result['verdict'], result['merged']) == (1, 'ARBITER_FAILED', False)
     assert any('[ARBITER:test_ratchet]' in item and 'test_sub' in item for item in result['arbiter_findings'])
     assert git(repo, 'rev-parse', 'main') == main_before and git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') == 'team/a5'
-    record_fresh_review(repo)
     code, result = hive_team.finish_team_branch(str(repo), merge=True, arbiter=arbiter, allow_test_deletion=True)
     assert (code, result['verdict'], result['merged']) == (0, 'MERGED', True)
 

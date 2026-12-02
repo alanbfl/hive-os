@@ -7,6 +7,8 @@ Usage: hive_team.py branch <ws> <slug> | session start <ws> --mode collaborative
        [--order PATH] [--model opus|sonnet|fable] [--allow-edits] [--new-session] [--arbiter-files PATH ...] [--kind behavioral|
        structural] [--checkpoint] [--tcr] [--allow-test-deletion] | finish <ws> [--merge] [--base BRANCH]
        [--allow-test-deletion] [--lesson-topic SLUG --lesson-text TEXT [--lesson-source SOURCE]]; all take --json.
+Lane B: worktree <ws> <slug> [--worktrees-root DIR] | audit <ws> --verdict AGREE|REVISE|CHALLENGE --checked-files F ...
+       --note TEXT [--base B].
 Exit codes: 0 ok, 1 runner or arbiter failure, 2 usage or safety error, 3 session not active,
 4 round cap reached (PAUSED_LIMIT), 5 dead loop (PAUSED_DEAD_LOOP).
 '''
@@ -22,7 +24,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import unicodedata
 from pathlib import Path
 from typing import Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
 
@@ -33,7 +34,11 @@ from hive_team_git import (CHANGE_KINDS, EXIT_USAGE, TEAM_PREFIX, TeamError, app
                           checkpoint_round, current_branch, git, require_team_branch, require_workspace,
                           tcr_revert_round, untracked_files, working_tree_hash)
 import hive_order_hash
+import hive_team_audit
+from hive_team_audit import (KIND_NOTES, PEER_DIRECTIVE, READ_ONLY_NOTE, RELAY_NOTE, extract_verdict, parse_mode_instruction,
+                            parse_reply, parse_reply_meta)
 import hive_team_finish
+import hive_team_worktree
 PROTECTED_BRANCHES = ('main', 'master', 'head')
 SESSION_RELATIVE = Path('.scratchpad') / 'team_session.json'
 REPLY_RELATIVE = Path('.scratchpad') / 'peer_reply.md'
@@ -42,37 +47,19 @@ MODELS = ('opus', 'sonnet', 'fable')
 READ_ONLY_MODEL, EDIT_MODEL = 'sonnet', 'opus'
 DEFAULT_MODEL = READ_ONLY_MODEL
 DEFAULT_MAX_ROUNDS, DEAD_LOOP_LIMIT, DEBATE_LOG_LIMIT = 6, 3, 50
-STATUS_ACTIVE, STATUS_STOPPED = 'ACTIVE', 'STOPPED'
+STATUS_ACTIVE, STATUS_STOPPED, STATUS_EDITING = 'ACTIVE', 'STOPPED', 'EDITING'
 STATUS_LIMIT, STATUS_DEAD_LOOP, STATUS_MERGED = 'PAUSED_LIMIT', 'PAUSED_DEAD_LOOP', 'MERGED'
 LESSON_SOURCES = ('ALAN', 'ARBITER', 'TEAM_DEBATE')
 EXIT_OK, EXIT_FAIL, EXIT_NOT_ACTIVE, EXIT_LIMIT, EXIT_DEAD_LOOP = 0, 1, 3, 4, 5
 PEER_TIMEOUT, DIFF_STAT_LINES, SUMMARY_CHARS = 1800, 40, 160
 READ_ONLY_TOOLS = hive_order_hash.READ_ONLY_TOOLS
 SLUG_INVALID_RE = re.compile(r'[^a-z0-9_-]+')
-ROUNDS_RE = re.compile(r'\b(?:modo\s+autonomo|autonomous\s+mode|autonomo|autonomous)\s*[:=]?\s*(-?\d+)\s*'
-                       r'(?:rondas?|rounds?)\b')
-VERDICT_RE = re.compile(r'^\s*(?:[-*]\s*)?VERDICT\s*:\s*(CHALLENGE|REVISE|AGREE)\b', re.IGNORECASE | re.MULTILINE)
 POSITION_RE = re.compile(r':\d+:\d+:')
 ENV_NAME_RE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=')
 SECRET_ENV_NAMES = ('ANTHROPIC_API_KEY',)
 SECRET_ENV_MARKERS = ('_API_KEY', '_SECRET', '_PASSWORD', '_PRIVATE_KEY', '_ACCESS_TOKEN', 'SERVICE_ROLE_KEY',
                       'AUTH_TOKEN')
 PRESERVED_ENV_PREFIXES = ('CLAUDE_CODE_', 'HIVE_')
-PEER_DIRECTIVE = r'''[HIVE PEER TEAM DIRECTIVE]
-You are Claude, an equal engineering peer of Alan (Human Architect) and Gemini (L0) in The Hive Peer Team.
-You have the full right to disagree. Judge the brief on first principles and end your reply with exactly one line:
-VERDICT: CHALLENGE (the plan is wrong; state the concrete defect and the better path),
-VERDICT: REVISE (the plan is sound but needs the listed changes), or
-VERDICT: AGREE (the plan is correct as written).
-Run the Hive Arbiter yourself: python C:\The_Hive\scripts\hive_arbiter.py <workspace> --files <paths> --json
-(Level 1-4 checks: AST, ruff, pyright, tsc, pytest).
-Close with a brief plain-Spanish summary for Alan under the heading "Resumen para Alan".'''
-READ_ONLY_NOTE = 'MODE: read-only debate. Do not edit files; argue, review and propose.'
-RELAY_NOTE = 'MODE: relay edit on branch {branch}. Edit only inside the workspace; the Hive Arbiter judges the result.'
-KIND_NOTES = {'structural': 'ROUND KIND: structural. Tidy First: structural cleanup only, zero behavior change; '
-                            'keep every existing test green.',
-              'behavioral': 'ROUND KIND: behavioral. Feature or bug fix; prove each bug fix red-to-green with a '
-                            'failing test first.'}
 
 Runner = Callable[[List[str], str, Dict[str, str], str], Tuple[int, str, str]]
 Arbiter = Callable[[str, List[str]], dict]
@@ -104,13 +91,6 @@ def create_team_branch(workspace: str, slug: str) -> dict:
     if code != 0:
         raise TeamError('git checkout %s failed: %s' % (branch, ' '.join(out.split())[:200]), EXIT_FAIL)
     return {'branch': branch, 'action': 'SWITCHED' if exists else 'CREATED'}
-
-def parse_mode_instruction(text: Optional[str]) -> Optional[int]:
-    '''Returns the round cap of phrases like "modo autonomo 12 rondas" or "autonomous mode 10 rounds", else None.
-    Accents are folded first, so "modo autonomo" and its accented Spanish spelling both match.'''
-    decomposed = unicodedata.normalize('NFKD', text or '')
-    match = ROUNDS_RE.search(''.join(char for char in decomposed if not unicodedata.combining(char)).lower())
-    return int(match.group(1)) if match else None
 
 def load_session(workspace: str) -> Optional[dict]:
     try:
@@ -244,30 +224,6 @@ def default_arbiter(workspace: str, files: List[str]) -> dict:
     import hive_arbiter
     return hive_arbiter.run_arbiter(workspace, files, check_ratchet=False)
 
-def reply_payload(stdout: str) -> dict:
-    '''Returns the claude JSON output object, else an empty dict.'''
-    try:
-        payload = json.loads(stdout)
-    except ValueError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-def parse_reply(stdout: str) -> Tuple[str, Optional[str]]:
-    '''Returns (reply text, session id) from claude JSON output, or the raw text when it is not JSON.'''
-    payload = reply_payload(stdout)
-    text, session = payload.get('result'), payload.get('session_id')
-    return (text if isinstance(text, str) else stdout), (session if isinstance(session, str) and session else None)
-
-def parse_reply_meta(stdout: str) -> Dict[str, object]:
-    '''Returns the optional total_cost_usd, num_turns and usage fields of claude JSON output (absent keys omitted).'''
-    payload, kinds = reply_payload(stdout), (('total_cost_usd', (int, float)), ('num_turns', int), ('usage', dict))
-    return {key: payload[key] for key, kind in kinds
-            if isinstance(payload.get(key), kind) and not isinstance(payload[key], bool)}
-
-def extract_verdict(text: str) -> str:
-    found = VERDICT_RE.findall(text or '')
-    return found[-1].upper() if found else 'PEER_REPLY'
-
 def pause(workspace: Path, state: dict, status: str, code: int) -> Tuple[int, dict]:
     state['status'] = status
     save_session(str(workspace), state)
@@ -278,8 +234,8 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
                  new_session: bool = False, arbiter_files: Optional[Sequence[str]] = None,
                  runner: Optional[Runner] = None, arbiter: Optional[Arbiter] = None,
                  live_root: Optional[Path] = None, kind: str = 'behavioral', checkpoint: bool = False,
-                 tcr: bool = False, allow_test_deletion: bool = False,
-                 order_path: Optional[str] = None) -> Tuple[int, dict]:
+                 tcr: bool = False, allow_test_deletion: bool = False, order_path: Optional[str] = None,
+                 enforce_hunk_citations: Optional[bool] = None, live_guard: Optional[tuple] = None) -> Tuple[int, dict]:
     '''Runs one peer debate round; returns (exit code, result summary). An edit round enforces the Test-Count
     Ratchet against HEAD, commits a green round with checkpoint and reverts a failed round only with tcr. With
     order_path the round reviews that order read-only (Bash blocked) and records its canonical order_sha256.'''
@@ -307,11 +263,25 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
     diff_stat = git(root, 'diff', '--stat')[1] if branch else ''
     import lessons_manager
     live = lessons_manager.format_live_memory(lessons_manager.normalize_project(root.name), root=live_root)
+    live = live if allow_edits else hive_team_audit.filter_cost_lessons(live)
     prompt = build_peer_prompt(str(root), brief, branch, diff_stat, live, allow_edits, kind)
     argv = build_claude_argv(model, str(root), state.get('claude_session_id'), allow_edits, new_session,
                              hive_order_hash.disallowed_tools(order_review))
     pre_untracked = untracked_files(root) if allow_edits else []
-    code, stdout, stderr = (runner or default_runner)(argv, prompt, peer_env(str(root), allow_edits), str(root))
+    pre_head = hive_team_audit.head_sha(root) if allow_edits else None
+    snapshot = hive_team_audit.live_snapshot(root, live_guard) if allow_edits else None
+    if allow_edits:
+        state['status'] = STATUS_EDITING
+        save_session(str(root), state)
+    try:
+        code, stdout, stderr = (runner or default_runner)(argv, prompt, peer_env(str(root), allow_edits), str(root))
+    finally:
+        if allow_edits:
+            state['status'] = STATUS_ACTIVE
+            save_session(str(root), state)
+    if allow_edits and hive_team_audit.live_snapshot(root, live_guard) != snapshot:
+        return EXIT_FAIL, {'verdict': 'TAMPER_DETECTED', 'exit_code': EXIT_FAIL, 'status': state['status'],
+                           'detail': 'live scripts checkout or hooks changed during the edit round'}
     if code != 0:
         detail = ' '.join((stderr or stdout).split())[:200] or 'no output'
         return EXIT_FAIL, {'verdict': 'RUNNER_FAILED', 'exit_code': EXIT_FAIL, 'status': state['status'],
@@ -326,7 +296,17 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
     entry = {'round': state['current_round'], 'verdict': verdict, 'allow_edits': allow_edits, 'kind': kind,
              'model': model, 'at': now_iso(), 'summary': ' '.join(text.split())[:SUMMARY_CHARS]}
     entry.update(({'allow_test_deletion': True} if allow_test_deletion else {}), **order_field)
+    if allow_edits:
+        entry.update(pre_edit_head=pre_head, post_edit_tree=working_tree_hash(root), live_integrity_ok=True)
+    enforce = runner is None if enforce_hunk_citations is None else enforce_hunk_citations
+    cited = None if allow_edits or not enforce else hive_team_audit.review_citations(root, text)
+    if cited is not None:
+        entry['hunk_citations_verified'] = cited
     state['debate_log'] = (list(state.get('debate_log') or []) + [entry])[-DEBATE_LOG_LIMIT:]
+    if cited is False:
+        save_session(str(root), state)
+        return EXIT_FAIL, {'verdict': 'HOLLOW_REVIEW', 'exit_code': EXIT_FAIL, 'status': state['status'],
+                           'detail': 'read-only review lacks a path:line citation inside each changed diff hunk'}
     arbiter_verdict, arbiter_findings = None, []
     files = list(arbiter_files or []) or (changed_code_files(root) if allow_edits else [])
     if allow_edits and files:
@@ -391,16 +371,28 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ('--base', '--lesson-topic', '--lesson-text', '--override-disagreement'):
         finish.add_argument(flag, default=None)
     finish.add_argument('--lesson-source', choices=LESSON_SOURCES, default='TEAM_DEBATE')
+    tree = add_command(sub, 'worktree')
+    tree.add_argument('slug')
+    tree.add_argument('--worktrees-root', default=None)
+    audit = add_command(sub, 'audit')
+    audit.add_argument('--verdict', required=True, choices=hive_team_audit.AUDIT_VERDICTS)
+    audit.add_argument('--checked-files', nargs='+', required=True)
+    audit.add_argument('--note', required=True)
+    audit.add_argument('--base', default=None)
     return parser
 
 def summary_line(result: dict) -> str:
     keys = ('verdict', 'branch', 'base_branch', 'action', 'mode', 'status', 'current_round', 'round', 'max_rounds',
-            'model', 'arbiter', 'suite', 'peer_review', 'merged', 'order_sha256')
+            'model', 'arbiter', 'suite', 'peer_review', 'merged', 'order_sha256', 'worktree')
     return 'HIVE TEAM ' + ' '.join('%s=%s' % (key, result[key]) for key in keys if result.get(key) is not None)
 
 def run(args: argparse.Namespace) -> Tuple[int, dict]:
     if args.command == 'branch':
         return EXIT_OK, create_team_branch(args.workspace, args.slug)
+    if args.command == 'worktree':
+        return EXIT_OK, hive_team_worktree.create_worktree(args.workspace, args.slug, args.worktrees_root)
+    if args.command == 'audit':
+        return hive_team_audit.record_audit(args.workspace, args.verdict, args.checked_files, args.note, args.base)
     if args.command == 'discuss':
         extra = {} if args.order is None else {'order_path': args.order}
         return discuss_peer(args.workspace, args.brief, args.model, args.allow_edits, args.new_session,
