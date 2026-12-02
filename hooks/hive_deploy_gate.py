@@ -141,7 +141,7 @@ def verify_dir_binding(explicit_cwd: str, meta: Dict[str, str], dir_dependent: b
     if code_st != 0:
         return 'git status failed in %s; cannot verify clean deploy tree.' % explicit_cwd
     dirty = [line[3:].strip() for line in status_out.splitlines()
-             if line.strip() and not line[3:].strip('"').replace('\\', '/').startswith('.scratchpad/')]
+             if line.strip() and '/.scratchpad/' not in ('/' + line[3:].strip('"').replace('\\', '/'))]
     if dirty:
         return 'working tree in %s is dirty (%s); commit or clean before deploying.' % (explicit_cwd, ', '.join(dirty[:5]))
     return None

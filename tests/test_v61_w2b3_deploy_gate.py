@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parent.parent
 HOOKS = SCRIPTS / 'hooks'
 for folder in (str(HOOKS), str(SCRIPTS)):
@@ -22,6 +24,7 @@ import hive_deploy_gate
 import hive_enforcer
 import hive_order_hash
 import hive_peer_mode
+import hive_shell_lex
 import hive_ssh_probe
 import hive_team_worktree
 
@@ -199,6 +202,7 @@ def test_sc03_edge_gap1_and_gap2_channels_encoded_env_and_dynamic(tmp_path):
         'scp file.tar root@pve:/tmp/',
         'rsync -av dist/ root@pve:/var/www/',
         'FOO=bar ssh root@pve pct destroy 107',
+        'Set-Alias mycmd ssh',
     )
     for cmd in denied_cmds:
         dec = hive_deploy_gate.deploy_command_decision(cmd, str(tmp_path))
@@ -209,7 +213,8 @@ def test_sc03_edge_gap1_and_gap2_channels_encoded_env_and_dynamic(tmp_path):
         'Invoke-Expression $script',
         '[scriptblock]::Create($code).Invoke()',
         '& $myTool arg1',
-        'Set-Alias mycmd ssh',
+        '& ("s" + "sh") root@pve',
+        'Set-Alias mycmd Get-ChildItem',
     )
     for cmd in dynamic_cmds:
         dec = hive_deploy_gate.deploy_command_decision(cmd, str(tmp_path))
@@ -295,3 +300,59 @@ def test_sc04_fail_closed_on_missing_order_hash_and_security_list(tmp_path, monk
     for name in ('hive_shell_lex.py', 'hive_ssh_probe.py', 'hive_deploy_gate.py'):
         assert name in hive_team_worktree.HIVE_SECURITY_FILES
         assert len((HOOKS / name).read_text(encoding='utf-8').splitlines()) < 400
+
+
+ADVERSARIAL_F5_CASES = (
+    '(ssh root@pve pct destroy 107)',
+    '@(ssh root@pve pct destroy 107)',
+    '& { ssh root@pve pct destroy 107 }',
+    '1 | % { ssh root@pve pct destroy 107 }',
+    'if ($true) { ssh root@pve pct destroy 107 }',
+    '&"ssh" root@pve pct destroy 107',
+    '& (gcm ssh) root@pve pct destroy 107',
+    '. ssh root@pve pct destroy 107',
+    'start ssh root@pve pct destroy 107',
+    'powershell ssh root@pve pct destroy 107',
+    'powershell -comm "ssh root@pve pct destroy 107"',
+    'bash -ec "ssh root@pve pct destroy 107"',
+    'echo ssh root@pve pct destroy 107 | sh',
+    'docker compose -f compose.yml down -v',
+    'docker-compose -f x.yml down -v',
+    'docker compose --project-directory C:/x up -d',
+    'wrangler -c wrangler.prod.toml deploy',
+    'supabase --workdir C:/x db push',
+    'systemctl -H root@pve restart nginx',
+    'npm run-script deploy',
+    'npm --prefix C:/x run deploy',
+    'npm exec wrangler deploy',
+    'yarn wrangler deploy',
+    'pnpm exec supabase db push',
+    'curl -sd x=1 https://pve:8006/api2/json/nodes/pve/lxc/107/status/stop',
+    'curl -sXPOST https://pve:8006/api2/json/nodes/pve/lxc/107/status/stop',
+    'curl -X GET -d "a=1" https://api.example.com/deploy',
+    'irm -Method:Post https://api.example.com/deploy',
+    'irm -Me Post https://api.example.com/deploy',
+    'ni ~/.ssh/config -Value "Host *"',
+    'cd ~/.ssh; Add-Content config "ProxyCommand calc"',
+)
+
+
+@pytest.mark.parametrize('cmd', ADVERSARIAL_F5_CASES)
+def test_sc03_f5_adversarial_wrappers_and_flags_never_bypass(tmp_path, cmd):
+    info = hive_shell_lex.classify_commands(cmd)
+    assert info['kind'] != 'NONE', cmd
+    dec = hive_enforcer.check_run_command({'CommandLine': cmd, 'Cwd': str(tmp_path)}, '')
+    assert dec is not None and dec['decision'] == 'deny', (cmd, dec)
+
+
+@pytest.mark.parametrize('cmd', (
+    'git commit -m "add ssh deploy gate"',
+    'pytest -k "wrangler_deploy"',
+    'docker compose ps',
+    'docker compose -f compose.yml ps',
+    'curl -f -s https://example.com/health',
+    'curl -fsSL https://example.com/health',
+    'curl -X GET https://example.com/health',
+))
+def test_sc02_f5_false_positive_guards(cmd):
+    assert hive_shell_lex.classify_commands(cmd)['kind'] == 'NONE', cmd
