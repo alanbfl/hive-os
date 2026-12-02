@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-'''The Hive Peer Team orchestrator (Alan, Gemini, Claude): team/* relay branches, collaborative or autonomous
-sessions with an editable round cap, multi-turn Claude peer debate via --resume, and a 3-error dead-loop breaker.
+'''The Hive Peer Team orchestrator (Alan, Gemini, Claude): team/* relay branches, collaborative/autonomous
+sessions, multi-turn Claude debate via --resume, rate-limit cooldown, and 3-error dead-loop breaker.
 
-Usage: hive_team.py branch <ws> <slug> | session start <ws> --mode collaborative|autonomous [--max-rounds N]
-       [--parse-instruction TEXT] | session status|stop <ws> [--reason TEXT] | discuss <ws> --brief PATH
-       [--order PATH] [--model opus|sonnet|fable] [--allow-edits] [--new-session] [--arbiter-files PATH ...] [--kind behavioral|
-       structural] [--checkpoint] [--tcr] [--allow-test-deletion] | finish <ws> [--merge] [--base BRANCH]
-       [--allow-test-deletion] [--lesson-topic SLUG --lesson-text TEXT [--lesson-source SOURCE]]; all take --json.
-Lane B: worktree <ws> <slug> [--worktrees-root DIR] | audit <ws> --verdict AGREE|REVISE|CHALLENGE --checked-files F ...
-       --note TEXT [--base B].
-Exit codes: 0 ok, 1 runner or arbiter failure, 2 usage or safety error, 3 session not active,
-4 round cap reached (PAUSED_LIMIT), 5 dead loop (PAUSED_DEAD_LOOP).
+Subcommands (--json): branch | session start|status|stop | discuss | finish | worktree | audit.
+Exit codes: 0 ok, 1 fail, 2 usage/safety, 3 not active, 4 PAUSED_LIMIT, 5 PAUSED_DEAD_LOOP,
+6 PAUSED_RATE_LIMIT, 7 PAUSED_WEEKLY_CAP.
 '''
 from __future__ import annotations
 
@@ -23,7 +17,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
 
@@ -34,6 +27,7 @@ from hive_team_git import (CHANGE_KINDS, EXIT_USAGE, TEAM_PREFIX, TeamError, app
                           checkpoint_round, current_branch, git, require_team_branch, require_workspace,
                           tcr_revert_round, untracked_files, working_tree_hash)
 import hive_order_hash
+import hive_rate_limit
 import hive_team_audit
 from hive_team_audit import (KIND_NOTES, PEER_DIRECTIVE, READ_ONLY_NOTE, RELAY_NOTE, extract_verdict, parse_mode_instruction,
                             parse_reply, parse_reply_meta)
@@ -49,8 +43,10 @@ DEFAULT_MODEL = READ_ONLY_MODEL
 DEFAULT_MAX_ROUNDS, DEAD_LOOP_LIMIT, DEBATE_LOG_LIMIT = 6, 3, 50
 STATUS_ACTIVE, STATUS_STOPPED, STATUS_EDITING = 'ACTIVE', 'STOPPED', 'EDITING'
 STATUS_LIMIT, STATUS_DEAD_LOOP, STATUS_MERGED = 'PAUSED_LIMIT', 'PAUSED_DEAD_LOOP', 'MERGED'
+STATUS_RATE_LIMIT, STATUS_WEEKLY_CAP = hive_rate_limit.STATUS_RATE_LIMIT, hive_rate_limit.STATUS_WEEKLY_CAP
 LESSON_SOURCES = ('ALAN', 'ARBITER', 'TEAM_DEBATE')
 EXIT_OK, EXIT_FAIL, EXIT_NOT_ACTIVE, EXIT_LIMIT, EXIT_DEAD_LOOP = 0, 1, 3, 4, 5
+EXIT_RATE_LIMIT, EXIT_WEEKLY_CAP = hive_rate_limit.EXIT_RATE_LIMIT, hive_rate_limit.EXIT_WEEKLY_CAP
 PEER_TIMEOUT, DIFF_STAT_LINES, SUMMARY_CHARS = 1800, 40, 160
 READ_ONLY_TOOLS = hive_order_hash.READ_ONLY_TOOLS
 SLUG_INVALID_RE = re.compile(r'[^a-z0-9_-]+')
@@ -101,16 +97,8 @@ def load_session(workspace: str) -> Optional[dict]:
 
 def save_session(workspace: str, state: dict) -> dict:
     '''Writes team_session.json through a temp file and os.replace.'''
-    path, state['updated_at'] = Path(workspace) / SESSION_RELATIVE, now_iso()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='.team-', suffix='.tmp', dir=str(path.parent))
-    try:
-        with os.fdopen(fd, 'w', encoding='ascii', newline='\n') as handle:
-            handle.write(json.dumps(state, indent=2, ensure_ascii=True) + '\n')
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    state['updated_at'] = now_iso()
+    hive_rate_limit.write_json_atomic(Path(workspace) / SESSION_RELATIVE, state, prefix='.team-')
     return state
 
 def new_state(mode: str, branch: Optional[str], max_rounds: int) -> dict:
@@ -130,6 +118,7 @@ def start_session(workspace: str, mode: str, max_rounds: Optional[int] = None,
     if rounds <= 0:
         raise TeamError('max_rounds must be a positive integer, got %d' % rounds)
     branch = require_team_branch(root, 'autonomous mode') if mode == 'autonomous' else current_branch(root)
+    hive_rate_limit.clear_manual_or_expired_quota(hive_rate_limit.resolve_quota_path())
     return save_session(str(root), new_state(mode, branch, rounds))
 
 def stop_session(workspace: str, reason: Optional[str] = None) -> Optional[dict]:
@@ -235,103 +224,119 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
                  runner: Optional[Runner] = None, arbiter: Optional[Arbiter] = None,
                  live_root: Optional[Path] = None, kind: str = 'behavioral', checkpoint: bool = False,
                  tcr: bool = False, allow_test_deletion: bool = False, order_path: Optional[str] = None,
-                 enforce_hunk_citations: Optional[bool] = None, live_guard: Optional[tuple] = None) -> Tuple[int, dict]:
+                 enforce_hunk_citations: Optional[bool] = None, live_guard: Optional[tuple] = None,
+                 projects_dir: Optional[Path] = None, now_epoch: Optional[float] = None) -> Tuple[int, dict]:
     '''Runs one peer debate round; returns (exit code, result summary). An edit round enforces the Test-Count
     Ratchet against HEAD, commits a green round with checkpoint and reverts a failed round only with tcr. With
     order_path the round reviews that order read-only (Bash blocked) and records its canonical order_sha256.'''
     root = require_workspace(workspace)
-    hive_order_hash.reject_order_with_edits(order_path, allow_edits)
-    model = (EDIT_MODEL if allow_edits else READ_ONLY_MODEL) if model is None else model
-    if model not in MODELS or kind not in CHANGE_KINDS:
-        raise TeamError('invalid model %r or kind %r: choose %s and %s' % (model, kind, '|'.join(MODELS),
-                                                                          '|'.join(CHANGE_KINDS)))
-    state = load_session(str(root)) or new_state('collaborative', current_branch(root), DEFAULT_MAX_ROUNDS)
-    if state.get('status') != STATUS_ACTIVE:
-        return EXIT_NOT_ACTIVE, {'verdict': 'SESSION_NOT_ACTIVE', 'exit_code': EXIT_NOT_ACTIVE,
-                                 'status': state.get('status')}
-    if int(state.get('current_round') or 0) >= int(state.get('max_rounds') or 0):
-        return pause(root, state, STATUS_LIMIT, EXIT_LIMIT)
-    if int(state.get('consecutive_same_errors') or 0) >= DEAD_LOOP_LIMIT:
-        return pause(root, state, STATUS_DEAD_LOOP, EXIT_DEAD_LOOP)
-    branch = require_team_branch(root, '--allow-edits') if allow_edits else current_branch(root)
+    attempt_ok, attempt_verdict = False, None
     try:
-        brief = Path(brief_path).read_text(encoding='utf-8', errors='replace')
-    except OSError as exc:
-        raise TeamError('brief not readable: %s (%s)' % (brief_path, exc)) from exc
-    brief, order_review, order_sha = hive_order_hash.prepare_order_review(brief, order_path)
-    order_field = {'order_sha256': order_sha} if order_sha else {}
-    diff_stat = git(root, 'diff', '--stat')[1] if branch else ''
-    import lessons_manager
-    live = lessons_manager.format_live_memory(lessons_manager.normalize_project(root.name), root=live_root)
-    live = live if allow_edits else hive_team_audit.filter_cost_lessons(live)
-    prompt = build_peer_prompt(str(root), brief, branch, diff_stat, live, allow_edits, kind)
-    argv = build_claude_argv(model, str(root), state.get('claude_session_id'), allow_edits, new_session,
-                             hive_order_hash.disallowed_tools(order_review))
-    pre_untracked = untracked_files(root) if allow_edits else []
-    pre_head = hive_team_audit.head_sha(root) if allow_edits else None
-    snapshot = hive_team_audit.live_snapshot(root, live_guard) if allow_edits else None
-    if allow_edits:
-        state['status'] = STATUS_EDITING
-        save_session(str(root), state)
-    try:
-        code, stdout, stderr = (runner or default_runner)(argv, prompt, peer_env(str(root), allow_edits), str(root))
-    finally:
+        hive_order_hash.reject_order_with_edits(order_path, allow_edits)
+        model = (EDIT_MODEL if allow_edits else READ_ONLY_MODEL) if model is None else model
+        if model not in MODELS or kind not in CHANGE_KINDS:
+            raise TeamError('invalid model %r or kind %r: choose %s and %s' % (model, kind, '|'.join(MODELS),
+                                                                              '|'.join(CHANGE_KINDS)))
+        state = load_session(str(root)) or new_state('collaborative', current_branch(root), DEFAULT_MAX_ROUNDS)
+        blocked = hive_rate_limit.apply_pre_cooldown(root, state, save_session, now_epoch)
+        if blocked is not None:
+            attempt_verdict = str(blocked[1].get('verdict'))
+            return blocked
+        if state.get('status') != STATUS_ACTIVE:
+            attempt_verdict = 'SESSION_NOT_ACTIVE'
+            return EXIT_NOT_ACTIVE, {'verdict': 'SESSION_NOT_ACTIVE', 'exit_code': EXIT_NOT_ACTIVE, 'status': state.get('status')}
+        if int(state.get('current_round') or 0) >= int(state.get('max_rounds') or 0):
+            attempt_verdict = STATUS_LIMIT
+            return pause(root, state, STATUS_LIMIT, EXIT_LIMIT)
+        if int(state.get('consecutive_same_errors') or 0) >= DEAD_LOOP_LIMIT:
+            attempt_verdict = STATUS_DEAD_LOOP
+            return pause(root, state, STATUS_DEAD_LOOP, EXIT_DEAD_LOOP)
+        branch = require_team_branch(root, '--allow-edits') if allow_edits else current_branch(root)
+        try:
+            brief = Path(brief_path).read_text(encoding='utf-8', errors='replace')
+        except OSError as exc:
+            raise TeamError('brief not readable: %s (%s)' % (brief_path, exc)) from exc
+        brief, order_review, order_sha = hive_order_hash.prepare_order_review(brief, order_path)
+        order_field = {'order_sha256': order_sha} if order_sha else {}
+        diff_stat = git(root, 'diff', '--stat')[1] if branch else ''
+        import lessons_manager
+        live = lessons_manager.format_live_memory(lessons_manager.normalize_project(root.name), root=live_root)
+        live = live if allow_edits else hive_team_audit.filter_cost_lessons(live)
+        prompt = build_peer_prompt(str(root), brief, branch, diff_stat, live, allow_edits, kind)
+        argv = build_claude_argv(model, str(root), state.get('claude_session_id'), allow_edits, new_session,
+                                 hive_order_hash.disallowed_tools(order_review))
+        pre_untracked = untracked_files(root) if allow_edits else []
+        pre_head = hive_team_audit.head_sha(root) if allow_edits else None
+        snapshot = hive_team_audit.live_snapshot(root, live_guard) if allow_edits else None
+        run_started = float(now_epoch) if now_epoch is not None else hive_rate_limit.now_ts()
         if allow_edits:
-            state['status'] = STATUS_ACTIVE
+            state['status'] = STATUS_EDITING
             save_session(str(root), state)
-    if allow_edits and hive_team_audit.live_snapshot(root, live_guard) != snapshot:
-        return EXIT_FAIL, {'verdict': 'TAMPER_DETECTED', 'exit_code': EXIT_FAIL, 'status': state['status'],
-                           'detail': 'live scripts checkout or hooks changed during the edit round'}
-    if code != 0:
-        detail = ' '.join((stderr or stdout).split())[:200] or 'no output'
-        return EXIT_FAIL, {'verdict': 'RUNNER_FAILED', 'exit_code': EXIT_FAIL, 'status': state['status'],
-                           'detail': 'claude exit %d: %s' % (code, detail)}
-    text, session_id = parse_reply(stdout)
-    reply = root / REPLY_RELATIVE
-    reply.parent.mkdir(parents=True, exist_ok=True)
-    reply.write_text(text, encoding='utf-8', newline='\n')
-    verdict = extract_verdict(text)
-    state.update(current_round=int(state.get('current_round') or 0) + 1, branch=branch,
-                 claude_session_id=session_id or state.get('claude_session_id'))
-    entry = {'round': state['current_round'], 'verdict': verdict, 'allow_edits': allow_edits, 'kind': kind,
-             'model': model, 'at': now_iso(), 'summary': ' '.join(text.split())[:SUMMARY_CHARS]}
-    entry.update(({'allow_test_deletion': True} if allow_test_deletion else {}), **order_field)
-    if allow_edits:
-        entry.update(pre_edit_head=pre_head, post_edit_tree=working_tree_hash(root), live_integrity_ok=True)
-    enforce = runner is None if enforce_hunk_citations is None else enforce_hunk_citations
-    cited = None if allow_edits or not enforce else hive_team_audit.review_citations(root, text)
-    if cited is not None:
-        entry['hunk_citations_verified'] = cited
-    state['debate_log'] = (list(state.get('debate_log') or []) + [entry])[-DEBATE_LOG_LIMIT:]
-    if cited is False:
+        try:
+            code, stdout, stderr = (runner or default_runner)(argv, prompt, peer_env(str(root), allow_edits), str(root))
+        finally:
+            if allow_edits:
+                state['status'] = STATUS_ACTIVE
+                save_session(str(root), state)
+        if allow_edits and hive_team_audit.live_snapshot(root, live_guard) != snapshot:
+            attempt_verdict = 'TAMPER_DETECTED'
+            return EXIT_FAIL, {'verdict': 'TAMPER_DETECTED', 'exit_code': EXIT_FAIL, 'status': state['status'],
+                               'detail': 'live scripts checkout or hooks changed during the edit round'}
+        outcome = hive_rate_limit.handle_runner_outcome(code, stdout, stderr, root, state, save_session, run_started,
+                                                        projects_dir=projects_dir, now_epoch=now_epoch)
+        if outcome is not None:
+            attempt_verdict = str(outcome[1].get('verdict'))
+            return outcome
+        text, session_id = parse_reply(stdout)
+        reply = root / REPLY_RELATIVE
+        reply.parent.mkdir(parents=True, exist_ok=True)
+        reply.write_text(text, encoding='utf-8', newline='\n')
+        verdict = extract_verdict(text)
+        attempt_ok, attempt_verdict = True, verdict
+        state.update(current_round=int(state.get('current_round') or 0) + 1, branch=branch,
+                     claude_session_id=session_id or state.get('claude_session_id'))
+        entry = {'round': state['current_round'], 'verdict': verdict, 'allow_edits': allow_edits, 'kind': kind,
+                 'model': model, 'at': now_iso(), 'summary': ' '.join(text.split())[:SUMMARY_CHARS]}
+        entry.update(({'allow_test_deletion': True} if allow_test_deletion else {}), **order_field)
+        if allow_edits:
+            entry.update(pre_edit_head=pre_head, post_edit_tree=working_tree_hash(root), live_integrity_ok=True)
+        enforce = runner is None if enforce_hunk_citations is None else enforce_hunk_citations
+        cited = None if allow_edits or not enforce else hive_team_audit.review_citations(root, text)
+        if cited is not None:
+            entry['hunk_citations_verified'] = cited
+        state['debate_log'] = (list(state.get('debate_log') or []) + [entry])[-DEBATE_LOG_LIMIT:]
+        if cited is False:
+            save_session(str(root), state)
+            attempt_verdict = 'HOLLOW_REVIEW'
+            return EXIT_FAIL, {'verdict': 'HOLLOW_REVIEW', 'exit_code': EXIT_FAIL, 'status': state['status'],
+                               'detail': 'read-only review lacks a path:line citation inside each changed diff hunk'}
+        arbiter_verdict, arbiter_findings = None, []
+        files = list(arbiter_files or []) or (changed_code_files(root) if allow_edits else [])
+        if allow_edits and files:
+            report = (arbiter or default_arbiter)(str(root), files)
+            if not allow_test_deletion:
+                report = apply_test_ratchet(root, files + changed_code_files(root), report, 'HEAD')
+            arbiter_verdict = report.get('verdict', 'FAIL')
+            arbiter_findings = [str(item) for item in report.get('findings') or []]
+            update_error_breaker(state, report)
+            entry['arbiter'] = arbiter_verdict
         save_session(str(root), state)
-        return EXIT_FAIL, {'verdict': 'HOLLOW_REVIEW', 'exit_code': EXIT_FAIL, 'status': state['status'],
-                           'detail': 'read-only review lacks a path:line citation inside each changed diff hunk'}
-    arbiter_verdict, arbiter_findings = None, []
-    files = list(arbiter_files or []) or (changed_code_files(root) if allow_edits else [])
-    if allow_edits and files:
-        report = (arbiter or default_arbiter)(str(root), files)
-        if not allow_test_deletion:
-            report = apply_test_ratchet(root, files + changed_code_files(root), report, 'HEAD')
-        arbiter_verdict = report.get('verdict', 'FAIL')
-        arbiter_findings = [str(item) for item in report.get('findings') or []]
-        update_error_breaker(state, report)
-        entry['arbiter'] = arbiter_verdict
-    save_session(str(root), state)
-    green = arbiter_verdict in (None, 'PASS')
-    commit_sha = (checkpoint_round(root, state['current_round'], kind, verdict)
-                  if allow_edits and checkpoint and green else None)
-    review = dict(parse_reply_meta(stdout), reviewed_tree=working_tree_hash(root))
-    entry.update(review)
-    save_session(str(root), state)
-    failed_diff = str(tcr_revert_round(root, pre_untracked)) if allow_edits and tcr and not green else None
-    exit_code = EXIT_DEAD_LOOP if state['status'] == STATUS_DEAD_LOOP else EXIT_OK if green else EXIT_FAIL
-    return exit_code, {'verdict': verdict, 'exit_code': exit_code, 'status': state['status'],
-                       'round': state['current_round'], 'max_rounds': state['max_rounds'],
-                       'session_id': state['claude_session_id'], 'reply_path': str(reply), 'arbiter': arbiter_verdict,
-                       'consecutive_same_errors': state['consecutive_same_errors'],
-                       'arbiter_findings': arbiter_findings, 'kind': kind, 'model': model, 'checkpoint_commit': commit_sha,
-                       'tcr_reverted': failed_diff is not None, 'failed_diff_path': failed_diff, **review, **order_field}
+        green = arbiter_verdict in (None, 'PASS')
+        commit_sha = (checkpoint_round(root, state['current_round'], kind, verdict)
+                      if allow_edits and checkpoint and green else None)
+        review = dict(parse_reply_meta(stdout), reviewed_tree=working_tree_hash(root))
+        entry.update(review)
+        save_session(str(root), state)
+        failed_diff = str(tcr_revert_round(root, pre_untracked)) if allow_edits and tcr and not green else None
+        exit_code = EXIT_DEAD_LOOP if state['status'] == STATUS_DEAD_LOOP else EXIT_OK if green else EXIT_FAIL
+        return exit_code, {'verdict': verdict, 'exit_code': exit_code, 'status': state['status'],
+                           'round': state['current_round'], 'max_rounds': state['max_rounds'],
+                           'session_id': state['claude_session_id'], 'reply_path': str(reply), 'arbiter': arbiter_verdict,
+                           'consecutive_same_errors': state['consecutive_same_errors'],
+                           'arbiter_findings': arbiter_findings, 'kind': kind, 'model': model, 'checkpoint_commit': commit_sha,
+                           'tcr_reverted': failed_diff is not None, 'failed_diff_path': failed_diff, **review, **order_field}
+    finally:
+        hive_rate_limit.record_attempt(root, attempt_ok, root / REPLY_RELATIVE if attempt_ok else None, attempt_verdict)
 
 class TeamParser(argparse.ArgumentParser):
     '''Reports CLI errors as one POSIX line with exit 2 instead of argparse usage text.'''
@@ -383,7 +388,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def summary_line(result: dict) -> str:
     keys = ('verdict', 'branch', 'base_branch', 'action', 'mode', 'status', 'current_round', 'round', 'max_rounds',
-            'model', 'arbiter', 'suite', 'peer_review', 'merged', 'order_sha256', 'worktree')
+            'model', 'arbiter', 'suite', 'peer_review', 'merged', 'order_sha256', 'worktree', 'rate_limit_type',
+            'resets_at_iso')
     return 'HIVE TEAM ' + ' '.join('%s=%s' % (key, result[key]) for key in keys if result.get(key) is not None)
 
 def run(args: argparse.Namespace) -> Tuple[int, dict]:

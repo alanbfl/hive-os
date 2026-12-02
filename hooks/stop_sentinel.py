@@ -40,6 +40,7 @@ CWD_KEYS = ("Cwd", "cwd", "WorkingDirectory")
 COMMAND_KEYS = ("commandline", "command", "cmd")
 MAX_UNWRAP = 3
 PEER_REPLY_REL = os.path.join(".scratchpad", "peer_reply.md")
+ATTEMPTS_REL = os.path.join(".scratchpad", "discuss_attempts.json")
 RESUMEN_HEADING_REGEX = re.compile(r"^\s{0,3}(?:#{1,6}\s*)?[*_]*\s*resumen para alan\b[*_:\s]*(.*)$", re.I)
 SECTION_END_REGEX = re.compile(r"^\s{0,3}(?:#{1,6}\s+\S|VERDICT:)", re.I)
 RESUMEN_MIN_CHARS = 20
@@ -295,9 +296,55 @@ def peer_reply_path(discuss_targets_found, workspaces):
     return None
 
 
+def norm_folder(path):
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def load_attempts(folder):
+    """Returns the rolling discuss_attempts.json list of dicts, or None when absent or unreadable."""
+    path = os.path.join(folder, ATTEMPTS_REL)
+    if not os.path.isfile(path):
+        return None
+    try:
+        data = json.loads(read_text(path) or "")
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    entries = [item for item in data if isinstance(item, dict)]
+    return entries or None
+
+
+def folder_discuss_succeeded(folder, discuss_targets_found):
+    """True when at least one of the latest N attempts recorded for folder wrote a reply,
+    or when discuss_attempts.json does not exist (preserves synthetic transcript behavior)."""
+    attempts = load_attempts(folder)
+    if attempts is None:
+        return True
+    target_norm = norm_folder(folder)
+    matched = sum(1 for target in discuss_targets_found if not target or norm_folder(target) == target_norm)
+    if matched == 0:
+        return False
+    return any(entry.get("ok") is True for entry in attempts[-matched:])
+
+
 def verbatim_reason(turn, workspaces):
     """Returns the VERBATIM PEER VOICE continue reason when the final response omits the Resumen para Alan, else None."""
-    path = peer_reply_path(turn["discuss"], workspaces)
+    explicit = [target for target in reversed(turn["discuss"]) if target]
+    if explicit and any(load_attempts(folder) is not None for folder in explicit):
+        candidates = explicit
+    else:
+        candidates = explicit + workspaces
+    seen, path = set(), None
+    for folder in candidates:
+        key = norm_folder(folder)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidate = os.path.join(folder, PEER_REPLY_REL)
+        if os.path.isfile(candidate) and folder_discuss_succeeded(folder, turn["discuss"]):
+            path = candidate
+            break
     if path is None:
         return None
     resumen = extract_resumen(read_text(path) or "")

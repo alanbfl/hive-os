@@ -21,10 +21,16 @@ def holds_repository(directory):
     return os.path.exists(os.path.join(directory, REPOSITORY_MARKER))
 
 def is_hive_os_scripts(directory):
-    """True for a direct scripts folder of a monorepo root: Hive OS tooling, not a product subproject."""
+    """True for a direct scripts folder of a monorepo root or a linked .worktrees/scripts-* worktree: Hive OS
+    tooling, not a product subproject."""
     current = os.path.normpath(directory)
     parent = os.path.dirname(current)
-    return parent != current and os.path.basename(current).lower() == "scripts" and is_monorepo_root(parent)
+    base = os.path.basename(current).lower()
+    if parent != current and base == "scripts" and is_monorepo_root(parent):
+        return True
+    grand = os.path.dirname(parent)
+    return (grand != parent and os.path.basename(parent).lower() == ".worktrees"
+            and base.startswith("scripts-") and is_monorepo_root(grand))
 
 def nearest_project_dir(start_dir, qualifies):
     """Returns the nearest directory at or above start_dir accepted by qualifies. Neither the monorepo root nor its

@@ -19,7 +19,7 @@ EDITING = 'EDITING'
 CODE_EXTS = ('.py', '.pyw', '.pyi', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.sh', '.ps1', '.bat', '.cmd')
 GIT_PRIVATE_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE')
 GITDIR_REGEX = re.compile(r'gitdir:\s*(.+)$')
-SCRATCH_FILES = ('budget_state.json', 'statusline_snapshot.json', 'proactive_alerts.json')
+SCRATCH_FILES = ('budget_state.json', 'statusline_snapshot.json', 'proactive_alerts.json', 'claude_quota.json')
 KNOWLEDGE_FILES = ('live_memory.md', 'lessons.md')
 LEDGER_FILE = 'experiments.md'
 TELEMETRY_DB = 'hive_telemetry.db'
@@ -27,8 +27,9 @@ TELEMETRY_SUFFIXES = ('-wal', '-shm', '-journal')
 EVIDENCE_NAMES = SCRATCH_FILES + KNOWLEDGE_FILES + (LEDGER_FILE, TELEMETRY_DB) + tuple(
     TELEMETRY_DB + suffix for suffix in TELEMETRY_SUFFIXES)
 EVIDENCE_REGEX = re.compile(
-    r'budget_state\.json|statusline_snapshot\.json|proactive_alerts\.json|hive_telemetry\.db|live_memory\.md|'
-    r'lessons\.md|experiments\.md|(?:budget|status|proact|hive_t|live_m|lesson|experi)[^\s\\/"\']*~\d', re.IGNORECASE)
+    r'budget_state\.json|statusline_snapshot\.json|proactive_alerts\.json|claude_quota\.json|hive_telemetry\.db|'
+    r'live_memory\.md|lessons\.md|experiments\.md|'
+    r'(?:budget|status|proact|hive_t|live_m|lesson|experi)[^\s\\/"\']*~\d|\bclaude~\d', re.IGNORECASE)
 TOKEN_REGEX = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
 PIPELINE_END_REGEX = r'[;&\n]'
 SHELL_EXEC_REGEX = re.compile(r'[<>(){}`]')

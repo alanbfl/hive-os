@@ -23,7 +23,7 @@ GIT_TIMEOUT = 2
 DEAD_LOOP_LIMIT = 3
 ACTIVE = 'ACTIVE'
 AUTONOMOUS = 'autonomous'
-PAUSED_STATUSES = ('PAUSED_LIMIT', 'PAUSED_DEAD_LOOP')
+PAUSED_STATUSES = ('PAUSED_LIMIT', 'PAUSED_DEAD_LOOP', 'PAUSED_RATE_LIMIT', 'PAUSED_WEEKLY_CAP')
 TIER_1_NAMES = ('gemini.md', 'infrastructure.yml', '.env.global', 'docker-compose.yml')
 ENV_TEMPLATE_NAMES = ('.env.example', '.env.sample', '.env.template')
 PROTECTED_HOME_DIRS = ('.gemini', '.claude')
@@ -61,9 +61,10 @@ PROTECTED_PEER_REASON = ("OS/TIER-1 PROTECTION: hive_team.py --allow-edits, auto
                          "and finish --merge never run on ~/.gemini, ~/.claude, " + HIVE_SCRIPTS_DIR + " or Tier-1 "
                          "paths, even inside a git repository on a team/* branch. Change OS code through a Variant D "
                          "l1_orders.txt run by l1_launcher.py. Details: ")
-DEBATE_RECORD_NAMES = ('team_session.json', 'peer_reply.md')
+DEBATE_RECORD_NAMES = ('team_session.json', 'peer_reply.md', 'discuss_attempts.json')
 DEBATE_RECORD_DIR = '.scratchpad'
-DEBATE_RECORD_REGEX = re.compile(r'team_session\.json|peer_reply\.md|(?:team_s|peer_r)[^\s\\/"\']*~\d', re.IGNORECASE)
+DEBATE_RECORD_REGEX = re.compile(
+    r'team_session\.json|peer_reply\.md|discuss_attempts\.json|(?:team_s|peer_r|discus)[^\s\\/"\']*~\d', re.IGNORECASE)
 PIPELINE_END_REGEX = r'[;&\n]'
 SHELL_EXEC_REGEX = re.compile(r'[<>(){}`]')
 READ_ONLY_VERBS = ('get-content', 'cat', 'type', 'select-string')

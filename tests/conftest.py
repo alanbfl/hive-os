@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 TELEMETRY_ENV = 'HIVE_TELEMETRY_DB'
+QUOTA_ENV = 'HIVE_QUOTA_FILE'
 
 SKILLS_DIR = Path.home() / '.gemini' / 'config' / 'skills'
 IMPORT_DIRS = (
@@ -42,7 +43,8 @@ add_import_dirs(IMPORT_DIRS)
 
 @pytest.fixture(autouse=True)
 def isolated_telemetry_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    '''Route every telemetry write of the test to an isolated SQLite path inside tmp_path.'''
+    '''Route every telemetry and quota write of the test to isolated paths inside tmp_path.'''
     path = tmp_path / '.isolated_telemetry' / 'hive_telemetry.db'
     monkeypatch.setenv(TELEMETRY_ENV, str(path))
+    monkeypatch.setenv(QUOTA_ENV, str(tmp_path / '.isolated_telemetry' / 'claude_quota.json'))
     return path
