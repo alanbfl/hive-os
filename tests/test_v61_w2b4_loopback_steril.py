@@ -315,6 +315,21 @@ def test_w2b4a_module_line_budgets_and_security_list():
     assert '{' in hive_shell_text.blank_quoted_spans("curl -d 'unclosed {a,b}")
     assert '{' in hive_shell_text.blank_quoted_spans("# '\nx{a,b} # '")
     assert hive_sterilization.check_terminal_sterilization("cat <<X\n'\nX\npython -m pytest -q\npython evil.py <<Y\n'\nY") is not None
+    assert hive_sterilization.check_terminal_sterilization("echo \\' ; python -m pytest -q ; python evil.py ; echo \\'") is not None
     assert hive_deploy_gate.deploy_command_decision("<# ' #> curl -X POST http://localhost:3000/api -d x{a,b}.evil.com <# ' #>", '.') is not None
     assert hive_loopback_http.is_loopback_url('http://localhost:3000/api') is True
     assert hive_loopback_http.is_loopback_url('http://localhost:2375/containers/create') is False
+
+
+@pytest.mark.parametrize('cmd', (
+    "echo \\' ; docker compose up -d ; echo \\'",
+    "echo \\'\ndocker compose up -d\necho \\'",
+    "echo \\'\nssh root@pve reboot\necho \\'",
+    "echo $'\\''\ndocker compose up -d\necho '",
+    'echo ^" & docker compose up -d & echo ^"',
+))
+def test_r4_escaped_quotes_and_ansi_c_outside_quotes_ambiguous_and_denied(tmp_path, cmd):
+    assert hive_shell_lex.classify_commands(cmd)['kind'] == 'AMBIGUOUS', cmd
+    dec = hive_deploy_gate.deploy_command_decision(cmd, str(tmp_path))
+    assert dec is not None and dec['decision'] == 'deny', (cmd, dec)
+    assert hive_shell_lex.classify_commands("echo \\'hi\\'")['kind'] == 'NONE'

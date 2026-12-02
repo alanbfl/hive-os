@@ -88,7 +88,10 @@ def is_genuine_pytest(cmdline):
 
 def has_unapproved_interpreter(cmdline):
     """True when any statement (or backtick sub-segment) runs an interpreter that is neither helper nor pytest."""
-    for stmt in split_statements_all(cmdline):
+    stmts = list(split_statements_all(cmdline))
+    if re.search(r"\\['\"]|\^['\"]|\$['\"]", cmdline):
+        stmts.extend(re.split(r'[;|&\r\n]+', cmdline))
+    for stmt in stmts:
         for seg in stmt.split('`'):
             if re.search(RAW_INTERP_REGEX, without_helper_runs(seg), re.IGNORECASE) and not is_statement_pytest(seg):
                 return True

@@ -35,6 +35,10 @@ def has_ambiguous_quoting(raw: str) -> Optional[str]:
                 return 'PowerShell block comment (<# ... #>) is ambiguous'
             if ch == '`' and (nxt in ('"', "'", '_') or nxt.isalnum()):
                 return 'backtick escaping in command is ambiguous'
+            if ch in ('\\', '^') and nxt in ('"', "'"):
+                return 'escaped quote outside quotes is ambiguous'
+            if ch == '$' and nxt in ("'", '"'):
+                return "ANSI-C or locale quoting ($'...' / $\"...\") is ambiguous"
             if ch == '#' and i > 0 and not text[i - 1].isspace() and text[i - 1] not in (';', '|', '&'):
                 return 'mid-word # outside quotes is ambiguous'
             quote = ch if ch in ('"', "'") else None
