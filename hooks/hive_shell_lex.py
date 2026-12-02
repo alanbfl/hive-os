@@ -12,49 +12,15 @@ from typing import Dict, List, Optional, Sequence
 
 from hive_deploy_verbs import (
     ALWAYS_REMOTE_HEADS, BASH_C_CLUSTER_RE, BASH_VAR_HEAD_RE, CMD_VAR_EXP_RE, CURL_LONG_DATA_FLAGS,
-    DEPLOY_HEADS, DEPLOY_SCRIPTS, DEPLOY_SCRIPT_PREFIXES, DOCKER_COMPOSE_MUTATE, DOCKER_DIR_SUBS,
-    DOCKER_MUTATE, DYNAMIC_HEADS, DYNAMIC_TEXT_PATTERNS, ENCODED_PS_FLAGS, ENV_ASSIGN_PATTERNS,
-    F1_ALWAYS_DEPLOY_BINS, HTTP_MUTATE_RE, IWR_BINS, IWR_BODY_FLAGS, IWR_METHOD_FLAGS,
-    KNOWN_COMMAND_HEADS, PKG_RUNNERS, POSIX_ASSIGN_RE, PS_CMD_FLAGS, PS_REMOTE_FLAGS, PS_VAL_FLAGS,
-    RAW_DEPLOY_TOKEN_RE, REMOTE_RSYNC_RE, REMOTE_SHELL_BINS, SCRIPT_RUNNERS, SHELL_BINS, SHELL_META_RE,
-    SHELL_PIPE_RE, SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO, SYSTEMCTL_MUTATE, TOKEN_RE,
-    WGET_DATA_FLAGS, WIN_DRIVE_RE, WRANGLER_DIR, WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO,
-    WRAPPER_VAL_FLAGS)
+    DEPLOY_SCRIPTS, DEPLOY_SCRIPT_PREFIXES, DOCKER_COMPOSE_MUTATE, DOCKER_DIR_SUBS, DOCKER_MUTATE,
+    DYNAMIC_HEADS, DYNAMIC_TEXT_PATTERNS, ENCODED_PS_FLAGS, ENV_ASSIGN_PATTERNS,
+    F1_ALWAYS_DEPLOY_BINS, HTTP_MUTATE_RE, IWR_BINS, IWR_BODY_FLAGS, IWR_METHOD_FLAGS, PKG_RUNNERS,
+    POSIX_ASSIGN_RE, PS_CMD_FLAGS, PS_REMOTE_FLAGS, PS_VAL_FLAGS, RAW_DEPLOY_TOKEN_RE,
+    REMOTE_RSYNC_RE, REMOTE_SHELL_BINS, SCRIPT_RUNNERS, SHELL_BINS, SHELL_META_RE, SHELL_PIPE_RE,
+    SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO, SYSTEMCTL_MUTATE, TOKEN_RE, WGET_DATA_FLAGS,
+    WIN_DRIVE_RE, WRANGLER_DIR, WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO, WRAPPER_VAL_FLAGS,
+    base_cmd, deescape_arg, is_whole_quoted, match_deploy_glob, unquote_token)
 from hive_sterilization import strip_shell_comments
-
-
-def _is_whole_quoted(tok: str) -> bool:
-    return len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") and tok[0] not in tok[1:-1]
-
-
-def _clean_head(text: str) -> str:
-    s = re.sub(r'["\'`^]', '', text.strip()).lower()
-    for suffix in ('.exe', '.cmd', '.bat', '.ps1'):
-        s = s.removesuffix(suffix)
-    return s
-
-
-def base_cmd(token: str) -> str:
-    '''Normalizes command heads across Windows paths and shell escapes (quotes, backticks, carets, backslash).'''
-    raw = token.strip()
-    path_cand = _clean_head(raw.replace('\\', '/').rsplit('/', 1)[-1])
-    if path_cand in DEPLOY_HEADS:
-        return path_cand
-    esc_cand = _clean_head(re.sub(r'\\([A-Za-z])', r'\1', raw).rsplit('/', 1)[-1])
-    return esc_cand if (esc_cand in DEPLOY_HEADS or esc_cand in KNOWN_COMMAND_HEADS) else path_cand
-
-
-def unquote_token(token: str) -> str:
-    t = token.strip()
-    return t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t
-
-
-def _deescape_arg(token: str) -> str:
-    t = token.strip()
-    if _is_whole_quoted(t):
-        return t[1:-1]
-    cleaned = re.sub(r'["\'`^]', '', t)
-    return re.sub(r'\\([A-Za-z])', r'\1', cleaned) if (not WIN_DRIVE_RE.match(cleaned) and '/' not in cleaned) else cleaned
 
 
 def has_ambiguous_quoting(raw: str) -> Optional[str]:
@@ -101,7 +67,7 @@ def _shell_scan_words(text: str) -> List[str]:
                 if w in ('&', '.'):
                     call_op = True
                 else:
-                    words += [w] if (call_op or not _is_whole_quoted(w)) else []
+                    words += [w] if (call_op or not is_whole_quoted(w)) else []
                     call_op = False
             elif ch == '&':
                 call_op = True
@@ -192,13 +158,19 @@ def _unwrap_tokens(tokens: List[str], depth: int = 0, dyn_notes: Optional[List[s
         return out + _unwrap_tokens(tokens[idx:], depth + 1, notes)
     head = base_cmd(t0)
     if head in WRAPPER_VAL_FLAGS:
-        idx, vflags = 1, WRAPPER_VAL_FLAGS[head]
+        idx, vflags, direct_exec = 1, WRAPPER_VAL_FLAGS[head], False
         while idx < len(tokens) and (tokens[idx].startswith('-') or (head == 'env' and '=' in unquote_token(tokens[idx]))):
             if head == 'wsl' and tokens[idx] in ('--', '-e', '--exec'):
+                direct_exec = tokens[idx] in ('-e', '--exec')
                 idx += 1
                 break
             idx += 2 if tokens[idx] in vflags else 1
-        return out + _unwrap_tokens(tokens[idx + (1 if head == 'timeout' else 0):], depth + 1, notes)
+        rest = tokens[idx + (1 if head == 'timeout' else 0):]
+        if head == 'wsl' and not direct_exec and rest:
+            if BASH_VAR_HEAD_RE.search(' '.join(unquote_token(p) for p in rest)):
+                notes.append('wsl shell variable/ANSI-C expansion')
+            return out + _expand_str(rest, depth, notes)
+        return out + _unwrap_tokens(rest, depth + 1, notes)
     if head in ('start-process', 'saps', 'start'):
         exe, args_val, i = None, [], 1
         while i < len(tokens):
@@ -289,7 +261,7 @@ def _curl_mutates(args: Sequence[str], lows: Sequence[str]) -> bool:
 def _classify_one(tokens: List[str]) -> Optional[dict]:
     if not tokens:
         return None
-    head, args = base_cmd(tokens[0]), [_deescape_arg(t) for t in tokens[1:]]
+    head, args = base_cmd(tokens[0]), [deescape_arg(t) for t in tokens[1:]]
     lows = [a.lower() for a in args]
     if head in REMOTE_SHELL_BINS:
         return _hit(head, tokens, is_ssh=(head == 'ssh'))
@@ -348,7 +320,8 @@ def _classify_one(tokens: List[str]) -> Optional[dict]:
                 return _hit(head + ' run ' + subs[i + 1], tokens, dir_dep=True)
         if head != 'npm' and subs and (subs[0] in DEPLOY_SCRIPTS or subs[0].startswith(DEPLOY_SCRIPT_PREFIXES)):
             return _hit(head + ' ' + subs[0], tokens, dir_dep=True)
-    return None
+    glob_hit = match_deploy_glob(tokens[0], is_head=True)
+    return _hit(glob_hit, tokens, dir_dep=(glob_hit in ('wrangler', 'supabase')), is_ssh=(glob_hit == 'ssh')) if glob_hit else None
 
 
 def classify_commands(raw_cmdline: str) -> Dict[str, object]:
@@ -378,9 +351,12 @@ def classify_commands(raw_cmdline: str) -> Dict[str, object]:
         matched.append(_hit('shell-pipe-deploy', []))
     if not matched:
         scan_words = [w for v in views for w in _shell_scan_words(v)]
-        scan_words += [w for tl in all_tokens for idx, w in enumerate(tl) if idx == 0 or not _is_whole_quoted(w)]
-        matched = [_hit(c, [w], dir_dep=(c in ('wrangler', 'supabase')), is_ssh=(c == 'ssh'))
-                   for w in scan_words for c in (base_cmd(w.strip('(){}@& ')),) if c in F1_ALWAYS_DEPLOY_BINS]
+        scan_words += [w for tl in all_tokens for idx, w in enumerate(tl) if idx == 0 or not is_whole_quoted(w)]
+        for w in scan_words:
+            c = base_cmd(w.strip('(){}@& '))
+            hit = c if c in F1_ALWAYS_DEPLOY_BINS else match_deploy_glob(w, is_head=False)
+            if hit:
+                matched.append(_hit(hit, [w], dir_dep=(hit in ('wrangler', 'supabase')), is_ssh=(hit == 'ssh')))
     if matched:
         top = tokenize(raw.strip()) if (amb is None and not SHELL_META_RE.search(raw)) else []
         single_ssh = top if (top and base_cmd(top[0]) == 'ssh' and len(matched) == 1 and matched[0]['is_ssh']) else None

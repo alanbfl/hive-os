@@ -352,15 +352,26 @@ ADVERSARIAL_F5_CASES = (
     'powershell -c "s`sh root@pve reboot"',
     r'C:\Windows\System32\OpenSSH\ssh.exe root@pve reboot',
     'docker c^ompose d^own -v',
+    r'C:\Windows\System32\OpenSSH\s?h.exe root@pve reboot',
+    'bash -c "/usr/bin/ss? root@pve reboot"',
+    'bash -c "s[s]h root@pve reboot"',
+    'Copy-Item C:/Windows/System32/OpenSSH/s?h.exe C:/tmp/x.exe',
+    r'cmd /c "cd /d C:\Windows\System32\OpenSSH & for %i in (s?h.exe) do %i root@pve reboot"',
+    'wsl "/usr/bin/ss? root@pve reboot"',
 )
 
 ADVERSARIAL_DYNAMIC_CASES = (
     '$a="ss"; & "${a}h" root@pve reboot',
     'cmd /c "set A=ss&& call %A%h root@pve reboot"',
     'cmd /V:ON /c "set A=ss&& call !A!h root@pve reboot"',
+    'cmd /c "for %i in (x.exe) do %i root@pve reboot"',
+    'cmd /c "for %%i in (x.exe) do %%i root@pve reboot"',
     '[Diagnostics.Process]::Start("ssh", "root@pve reboot")',
     'New-Object System.Diagnostics.ProcessStartInfo "ssh"',
     "bash -c 'a=ss; ${a}h root@pve reboot'",
+    r'''bash -c "$'\x73sh' root@pve reboot"''',
+    r'''bash -c "$'\163sh' root@pve reboot"''',
+    r'''wsl "$'\x73sh' root@pve reboot"''',
 )
 
 
@@ -389,7 +400,11 @@ def test_sc03_g4_dynamic_and_var_expansion_force_ask(tmp_path, cmd):
     'curl -fsSL https://example.com/health',
     'curl -X GET https://example.com/health',
     'cmd /c "dir"',
+    'cmd /c "echo 100%"',
     "bash -c 'echo hello $USER'",
+    'Get-ChildItem *.py',
+    'git add hooks/*.py',
+    'git add hooks/*',
 ))
 def test_sc02_f5_false_positive_guards(cmd):
     assert hive_shell_lex.classify_commands(cmd)['kind'] == 'NONE', cmd

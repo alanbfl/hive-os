@@ -5,7 +5,9 @@ and verb catalogs decoupled and well under the 400-line module ceiling.
 '''
 from __future__ import annotations
 
+import fnmatch
 import re
+from typing import Optional
 
 RAW_DEPLOY_TOKEN_RE = re.compile(
     r'\b(?:ssh|scp|sftp|plink|pscp|psftp|pct|qm|wrangler|supabase|systemctl|docker|docker-compose|rsync|'
@@ -37,8 +39,8 @@ HTTP_MUTATE_RE = re.compile(r'^(?:post|put|patch|delete)$', re.IGNORECASE)
 SHELL_META_RE = re.compile(r'[;|&><`\r\n]|\$\(')
 SHELL_PIPE_RE = re.compile(r'\||<<<')
 BASH_C_CLUSTER_RE = re.compile(r'^-[A-Za-z]*c$')
-CMD_VAR_EXP_RE = re.compile(r'%[^%\s]+%|![^!\s]+!')
-BASH_VAR_HEAD_RE = re.compile(r'(?:^|[;&|\n({]\s*)"?\$[A-Za-z_{]')
+CMD_VAR_EXP_RE = re.compile(r'%[^%\s]+%|![^!\s]+!|%%?[A-Za-z~]')
+BASH_VAR_HEAD_RE = re.compile(r'(?:^|[;&|\n({]\s*)"?\$[\'"A-Za-z_{(]')
 ENCODED_PS_FLAGS = frozenset(('-e', '-ec') + tuple('-' + 'encodedcommand'[:i] for i in range(2, 15)))
 PS_CMD_FLAGS = frozenset(tuple('-' + 'command'[:i] for i in range(1, 8)) + ('--command',))
 PS_VAL_FLAGS = frozenset('-windowstyle -w -executionpolicy -ep -inputformat -if -outputformat -of'.split())
@@ -93,3 +95,61 @@ KNOWN_COMMAND_HEADS = (
     DEPLOY_HEADS | PKG_RUNNERS | SHELL_BINS | DYNAMIC_HEADS
     | frozenset(WRAPPER_VAL_FLAGS) | frozenset(('start-process', 'saps', 'start'))
 )
+GLOB_SUFFIX_RE = re.compile(r'\.(?:exe|cmd|bat|ps1|\*)$')
+SORTED_F1_BINS = tuple(sorted(F1_ALWAYS_DEPLOY_BINS))
+SORTED_DEPLOY_HEADS = tuple(sorted(DEPLOY_HEADS))
+
+
+def is_whole_quoted(tok: str) -> bool:
+    return len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") and tok[0] not in tok[1:-1]
+
+
+def clean_head(text: str) -> str:
+    s = re.sub(r'["\'`^]', '', text.strip()).lower()
+    for suffix in ('.exe', '.cmd', '.bat', '.ps1'):
+        s = s.removesuffix(suffix)
+    return s
+
+
+def base_cmd(token: str) -> str:
+    '''Normalizes command heads across Windows paths and shell escapes (quotes, backticks, carets, backslash).'''
+    raw = token.strip()
+    path_cand = clean_head(raw.replace('\\', '/').rsplit('/', 1)[-1])
+    if path_cand in DEPLOY_HEADS:
+        return path_cand
+    esc_cand = clean_head(re.sub(r'\\([A-Za-z])', r'\1', raw).rsplit('/', 1)[-1])
+    return esc_cand if (esc_cand in DEPLOY_HEADS or esc_cand in KNOWN_COMMAND_HEADS) else path_cand
+
+
+def unquote_token(token: str) -> str:
+    t = token.strip()
+    return t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t
+
+
+def deescape_arg(token: str) -> str:
+    t = token.strip()
+    if is_whole_quoted(t):
+        return t[1:-1]
+    cleaned = re.sub(r'["\'`^]', '', t)
+    return re.sub(r'\\([A-Za-z])', r'\1', cleaned) if (not WIN_DRIVE_RE.match(cleaned) and '/' not in cleaned) else cleaned
+
+
+def match_deploy_glob(token: str, is_head: bool = False) -> Optional[str]:
+    '''Matches globbed head/path/exe tokens (*, ?, [) against deploy binaries; skips bare non-paths and catch-alls.'''
+    raw = token.strip().strip('"\'(){}@& ')
+    if not raw or not any(ch in raw for ch in ('*', '?', '[')):
+        return None
+    low_raw = raw.lower()
+    if not (is_head or '\\' in raw or '/' in raw or low_raw.endswith(('.exe', '.cmd', '.bat', '.ps1'))):
+        return None
+    base = re.sub(r'["\'`^]', '', raw.replace('\\', '/').rsplit('/', 1)[-1]).lower()
+    base = GLOB_SUFFIX_RE.sub('', base)
+    if not base or base in ('*', '**', '?', '*.*'):
+        return None
+    for candidate in SORTED_F1_BINS:
+        if fnmatch.fnmatchcase(candidate, base):
+            return candidate
+    for candidate in SORTED_DEPLOY_HEADS:
+        if fnmatch.fnmatchcase(candidate, base):
+            return candidate
+    return None
