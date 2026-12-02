@@ -3,7 +3,6 @@
 SC-01 HAPPY_PATH, SC-02 NO_OP, SC-03 EDGE_CONFLICT and SC-04 FAILURE_RECOVERY of the order are traced by name.
 '''
 import datetime as dt
-import importlib
 import json
 import os
 import re
@@ -11,13 +10,12 @@ import subprocess
 
 import pytest
 
+import hive_enforcer
+import hive_peer_mode as hpm
 import hive_suite
 import hive_team
 import hive_team_git
 import hive_test_ratchet
-
-hive_enforcer = importlib.import_module('hive_enforcer')
-hpm = importlib.import_module('hive_peer_mode')
 
 CALC = ('def test_add():\n    assert 1 + 1 == 2\n\n\ndef test_sub():\n    assert 2 - 1 == 1\n\n\n'
         'class TestOps:\n    def test_mul(self):\n        assert 2 * 2 == 4\n')

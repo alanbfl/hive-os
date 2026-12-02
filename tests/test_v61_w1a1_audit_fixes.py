@@ -67,7 +67,8 @@ def test_sc03_later_opus_challenge_revokes_prior_opus_agree_both_lanes(lane, tmp
 
 def test_sc03_hive_security_files_import_closure():
     '''SC-03: every HIVE_SECURITY_FILES member exists and every static, dynamic or VERIFIERS module is protected.'''
-    dirs = [Path(wt.__file__).resolve().parent, Path.home() / '.gemini' / 'antigravity']
+    scripts_dir = Path(wt.__file__).resolve().parent
+    dirs = [scripts_dir, scripts_dir / 'hooks', Path.home() / '.gemini' / 'antigravity']
     local = {p.stem: p.name for d in dirs if d.is_dir() for p in d.glob('*.py')}
     loaders = {'load_module', 'import_module', 'live_import', 'spec_from_file_location'}
     missing, absent = [], []

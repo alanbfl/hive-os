@@ -18,11 +18,10 @@ import pytest
 import hive_doctor
 import hive_eval
 import hive_eval_cases
+import hive_sterilization
 import hive_team_worktree
 import index_builder
 import telemetry_db
-
-hive_sterilization = importlib.import_module('hive_sterilization')
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 LIVE_SCRIPTS = hive_team_worktree.primary_root(SCRIPTS_DIR)
@@ -373,7 +372,7 @@ def test_sc04_benchmark_unknown_case_exits_2():
     assert proc.returncode == 2 and 'unknown eval case: EV-99' in proc.stderr
 
 
-ANTIGRAVITY = Path.home() / '.gemini' / 'antigravity'
+ANTIGRAVITY = SCRIPTS_DIR / 'hooks' if (SCRIPTS_DIR / 'hooks').is_dir() else Path.home() / '.gemini' / 'antigravity'
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 STAMP_KEYS = {'timestamp', 'verdict', 'exit_code', 'findings_count', 'root'}
 

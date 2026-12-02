@@ -53,9 +53,10 @@ def line_of(text: str, needle: str) -> int:
     return 1
 
 
-def load_engine(name: str, preferred: str, fallback: str) -> ModuleType:
-    """Import an ecosystem engine from preferred when it holds name.py, else from fallback."""
-    folder = preferred if os.path.isfile(os.path.join(preferred, name + '.py')) else fallback
+def load_engine(name: str, preferred: str, *fallbacks: str) -> ModuleType:
+    """Import an ecosystem engine from the first folder holding name.py, else the final fallback."""
+    candidates = (preferred,) + fallbacks
+    folder = next((path for path in candidates if os.path.isfile(os.path.join(path, name + '.py'))), candidates[-1])
     if folder not in sys.path:
         sys.path.insert(0, folder)
     return importlib.import_module(name)
@@ -67,7 +68,8 @@ def load_engines(hive_root: str, home_dir: str) -> Engines:
     antigravity = os.path.join(home_dir, *ANTIGRAVITY_REL)
     return (load_engine('knowledge_linter', scripts, HERE),
             load_engine('index_builder', scripts, HERE),
-            load_engine('hive_os_reconciler', antigravity, CANONICAL_ANTIGRAVITY))
+            load_engine('hive_os_reconciler', os.path.join(scripts, 'hooks'), antigravity,
+                        os.path.join(HERE, 'hooks'), CANONICAL_ANTIGRAVITY))
 
 
 def read_settings(path: str) -> Tuple[Optional[dict], str, List[str]]:

@@ -1,6 +1,5 @@
 '''Wave A2 Peer Team scenarios SC-01..SC-04: hive_team, hive_peer_mode, hive_enforcer, VERDICT: CHALLENGE in
 l1_launcher and l1_stop_hook, compact live memory in lessons_manager, and the hive_recall banner.'''
-import importlib
 import io
 import json
 import subprocess
@@ -11,17 +10,16 @@ from typing import Optional, TypeVar
 import pytest
 
 import hive_doctor
+import hive_enforcer
+import hive_peer_mode as hpm
+import hive_recall
+import hive_sterilization as hs
 import hive_team
+import l1_launcher
+import l1_post_verify
+import l1_stop_hook
 import lessons_manager as lm
 import telemetry_db
-
-hive_enforcer = importlib.import_module('hive_enforcer')
-hpm = importlib.import_module('hive_peer_mode')
-hive_recall = importlib.import_module('hive_recall')
-hs = importlib.import_module('hive_sterilization')
-l1_launcher = importlib.import_module('l1_launcher')
-l1_post_verify = importlib.import_module('l1_post_verify')
-l1_stop_hook = importlib.import_module('l1_stop_hook')
 
 SKILL_SCRIPTS = Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts'
 T = TypeVar('T')

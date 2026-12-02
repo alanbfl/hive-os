@@ -19,6 +19,7 @@ IMPORT_DIRS = (
     SKILLS_DIR / 'l1-order-compiler' / 'scripts',
     SKILLS_DIR / 'ast-quality-auditor' / 'scripts',
     Path.home() / '.gemini' / 'antigravity',
+    Path(__file__).resolve().parent.parent / 'hooks',
 )
 
 

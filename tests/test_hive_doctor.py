@@ -1,7 +1,6 @@
 '''Tests for Task 14.3: hive_doctor.py read-only dual-agent OS diagnostics.'''
 from __future__ import annotations
 
-import importlib
 import json
 import shutil
 import sys
@@ -10,11 +9,10 @@ from pathlib import Path
 import pytest
 
 import hive_doctor
+import hive_os_reconciler
 import hive_team_worktree
 import index_builder
 import knowledge_linter
-
-hive_os_reconciler = importlib.import_module('hive_os_reconciler')
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 LIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent

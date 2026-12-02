@@ -1,13 +1,12 @@
 '''Wave P1 Order 1C: the tokenized ref-target guard keeps L0 from moving main/master of a Hive product subproject.'''
-import importlib
 import subprocess
 import types
 
 import pytest
 
-hive_enforcer = importlib.import_module('hive_enforcer')
-hgg = importlib.import_module('hive_git_guard')
-hpm = importlib.import_module('hive_peer_mode')
+import hive_enforcer
+import hive_git_guard as hgg
+import hive_peer_mode as hpm
 
 GIT_ID = (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'), ('commit.gpgsign', 'false'),
           ('core.autocrlf', 'false'))

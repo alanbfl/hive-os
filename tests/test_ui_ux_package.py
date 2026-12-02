@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,7 @@ CANONICAL_UI_TOOLS = (GATE_PATH, AUDITOR_PATH)
 def load_module(name: str, path: Path) -> ModuleType:
     """Loads a script as a module from its absolute path."""
     spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -267,10 +269,10 @@ def install_stub_playwright(monkeypatch, calls: list) -> None:
         __enter__ = lambda self: self
         __exit__ = lambda self, *exc: False
 
-    api = ModuleType('playwright.sync_api')
+    api: Any = ModuleType('playwright.sync_api')
     api.Error = type('Error', (Exception,), {})
     api.sync_playwright = lambda: Driver(chromium=SimpleNamespace(launch=lambda: browser))
-    package = ModuleType('playwright')
+    package: Any = ModuleType('playwright')
     package.sync_api = api
     monkeypatch.setitem(sys.modules, 'playwright', package)
     monkeypatch.setitem(sys.modules, 'playwright.sync_api', api)
@@ -307,8 +309,9 @@ def test_lessons_records_ui_ux_lesson() -> None:
     assert 'UI_UX:ANTI_SLOP:DESIGN_SPEC' in LESSONS_PATH.read_text(encoding='utf-8')
 
 
+DEFAULT_HOOKS = Path(__file__).resolve().parent.parent / 'hooks'
 ENFORCER_DIR = Path(os.environ.get(
-    'HIVE_ENFORCER_DIR', str(Path.home() / '.gemini' / 'antigravity')))
+    'HIVE_ENFORCER_DIR', str(DEFAULT_HOOKS if DEFAULT_HOOKS.is_dir() else Path.home() / '.gemini' / 'antigravity')))
 sys.path.insert(0, str(ENFORCER_DIR))
 
 hive_enforcer = importlib.import_module('hive_enforcer')

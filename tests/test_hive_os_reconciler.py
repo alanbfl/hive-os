@@ -2,15 +2,13 @@
 Hive OS Layer 0 reconciler (SC-02 UNONBOARDED never healed, SC-04 invalid AGENTS.md is UPGRADE_REQUIRED).'''
 from __future__ import annotations
 
-import importlib
 from pathlib import Path
 from typing import Any
 
+import hive_os_reconciler as rc
 import hive_team_worktree
 import knowledge_linter as kl
 import pytest
-
-rc = importlib.import_module('hive_os_reconciler')
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 HIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import os
 import sqlite3
@@ -13,18 +12,17 @@ from pathlib import Path
 
 import pytest
 
+import hive_enforcer
+import hive_order_gates
+import hive_recall
+import hive_sterilization
 import hive_team_worktree
+import l1_launcher
+import l1_post_verify
 import telemetry_db
 from test_poteto_sprint7 import CLEAN, HATCH, launch, launcher, pad, workspace
 
 __all__ = ('launcher', 'workspace')
-
-hive_enforcer = importlib.import_module('hive_enforcer')
-hive_order_gates = importlib.import_module('hive_order_gates')
-hive_recall = importlib.import_module('hive_recall')
-hive_sterilization = importlib.import_module('hive_sterilization')
-l1_launcher = importlib.import_module('l1_launcher')
-l1_post_verify = importlib.import_module('l1_post_verify')
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 LIVE_SCRIPTS = hive_team_worktree.primary_root(SCRIPTS_DIR)
@@ -193,7 +191,8 @@ def test_sc01_resolve_task_precedence_and_execute_fallback():
     assert l1_post_verify.resolve_task('Task: Alpha\nEXECUTE: Beta\n') == 'Alpha'
     assert l1_post_verify.resolve_task('<task>\nEXECUTE: Build   it\tnow\n</task>') == 'Build it now'
     assert l1_post_verify.resolve_task('EXECUTE: caf\u00e9 build') == 'caf? build'
-    assert len(l1_post_verify.resolve_task('EXECUTE: ' + 'x' * 300)) == 120
+    long_task = l1_post_verify.resolve_task('EXECUTE: ' + 'x' * 300)
+    assert long_task is not None and len(long_task) == 120
     assert l1_post_verify.resolve_task('no task here') is None
     assert l1_launcher.archive_failed_order is l1_post_verify.archive_failed_order
 
@@ -277,7 +276,8 @@ def test_sc03_binary_targets_denied(ext):
     '''SC-03: every BINARY_TARGET_EXTS entry in <task> TARGETS: is denied.'''
     content = '<task>\nEXECUTE: edit\nTARGETS:\n- C:\\data\\artifact' + ext + '\n</task>\n'
     reason = hive_order_gates.binary_target_violation(content)
-    assert reason.startswith(hive_order_gates.BINARY_TARGET_REASON) and reason.endswith('artifact' + ext)
+    assert reason is not None and reason.startswith(hive_order_gates.BINARY_TARGET_REASON)
+    assert reason.endswith('artifact' + ext)
 
 
 def test_sc03_binary_gate_wired_into_order_violation():
@@ -287,7 +287,7 @@ def test_sc03_binary_gate_wired_into_order_violation():
                    'TARGETS:\n- C:\\x\\data' + ext + '\n</task>\n<requirements>\nr\n</requirements>\n'
                    '<invariants_post>\np\n</invariants_post>\n<constraints>\nk\n</constraints>\n')
         reason = hive_order_gates.order_violation('c:/x/.scratchpad/l1_orders.txt', content)
-        assert reason.startswith(hive_order_gates.BINARY_TARGET_REASON)
+        assert reason is not None and reason.startswith(hive_order_gates.BINARY_TARGET_REASON)
     assert hive_enforcer.binary_target_violation is hive_order_gates.binary_target_violation
     assert len(hive_order_gates.BINARY_TARGET_EXTS) == 27
 

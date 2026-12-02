@@ -11,10 +11,12 @@ from pathlib import Path
 
 import pytest
 
-ENFORCER_DIR = Path(os.environ.get('HIVE_ENFORCER_DIR', str(Path.home() / '.gemini' / 'antigravity')))
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_HOOKS = SCRIPTS_DIR / 'hooks'
+ENFORCER_DIR = Path(os.environ.get(
+    'HIVE_ENFORCER_DIR', str(DEFAULT_HOOKS if DEFAULT_HOOKS.is_dir() else Path.home() / '.gemini' / 'antigravity')))
 LAUNCHER_DIR = Path(os.environ.get(
     'HIVE_L1_LAUNCHER_DIR', str(Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts')))
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENFORCER_DIR))
 sys.path.insert(0, str(SCRIPTS_DIR))
 

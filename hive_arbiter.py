@@ -13,14 +13,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+
+import hive_team_worktree
 
 HOME = os.path.expanduser('~')
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 GEMINI_DIR = os.path.join(HOME, '.gemini')
-HIVE_OS_DIRS = (os.path.join(GEMINI_DIR, 'antigravity'),
+HIVE_OS_DIRS = (os.path.join(SCRIPTS_DIR, 'hooks'), os.path.join(GEMINI_DIR, 'antigravity'),
                 os.path.join(GEMINI_DIR, 'config', 'skills', 'l1-order-compiler', 'scripts'),
                 os.path.join(GEMINI_DIR, 'config', 'skills', 'ast-quality-auditor', 'scripts'))
-DEFAULT_AST_CHECKER = os.path.join(HIVE_OS_DIRS[2], 'ast_checker.py')
+DEFAULT_AST_CHECKER = os.path.join(HIVE_OS_DIRS[-1], 'ast_checker.py')
 ENV_AST_CHECKER = 'HIVE_AST_CHECKER_PATH'
 TOOL_ENV = {'ruff': 'HIVE_RUFF_BIN', 'pyright': 'HIVE_PYRIGHT_BIN', 'npx': 'HIVE_NPX_BIN', 'npm': 'HIVE_NPM_BIN'}
 TELEMETRY_ENV = 'HIVE_TELEMETRY_DB'
@@ -174,9 +177,7 @@ def pyright_config(workspace, py_files):
     parents = [os.path.dirname(path) for path in py_files]
     extra = [workspace, os.path.join(workspace, 'src'), os.path.join(workspace, 'hooks')] + parents + [
         os.path.dirname(path) for path in parents]
-    parent = os.path.dirname(SCRIPTS_DIR)
-    hive_root = os.environ.get('HIVE_ROOT') or (
-        os.path.dirname(parent) if os.path.basename(parent).lower() == '.worktrees' else parent)
+    hive_root = str(hive_team_worktree.resolve_hive_root(Path(SCRIPTS_DIR)))
     worktree_scripts = os.path.normcase(os.path.join(hive_root, '.worktrees', 'scripts-'))
     roots = tuple(os.path.normcase(root) + os.sep for root in (SCRIPTS_DIR, GEMINI_DIR)) + (worktree_scripts,)
     extra += [SCRIPTS_DIR] + (list(HIVE_OS_DIRS) if any(

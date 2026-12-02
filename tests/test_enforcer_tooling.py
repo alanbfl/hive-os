@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_HOOKS = SCRIPTS_DIR / 'hooks'
 ENFORCER_DIR = Path(os.environ.get(
-    'HIVE_ENFORCER_DIR', str(Path.home() / '.gemini' / 'antigravity')))
+    'HIVE_ENFORCER_DIR', str(DEFAULT_HOOKS if DEFAULT_HOOKS.is_dir() else Path.home() / '.gemini' / 'antigravity')))
 sys.path.insert(0, str(ENFORCER_DIR))
 
 import hive_team_worktree

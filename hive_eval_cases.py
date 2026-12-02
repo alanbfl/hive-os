@@ -183,7 +183,10 @@ def check_disclaimer_evidence(folder, ctx):
 
 
 def check_binary_targets(folder, ctx):
-    gates = load_module('hive_order_gates', os.path.join(ctx['home'], *ANTIGRAVITY_REL))
+    hooks = os.path.join(SCRIPTS_DIR, 'hooks')
+    source = hooks if os.path.isfile(os.path.join(hooks, 'hive_order_gates.py')) else os.path.join(
+        ctx['home'], *ANTIGRAVITY_REL)
+    gates = load_module('hive_order_gates', source)
     reason = gates.binary_target_violation(read_text(os.path.join(folder, '.scratchpad', 'l1_orders.txt')))
     return reason is None, 'binary_target_violation: %s' % ('none' if reason is None else reason.split(': ')[-1])
 

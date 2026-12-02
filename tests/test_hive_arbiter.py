@@ -5,7 +5,6 @@ targets skip Levels 2-4 without running any tool, SC-03 a real ruff F821, a real
 failing targeted test each fail with POSIX diagnostics, and SC-04 missing tool binaries, timeouts, invalid
 workspaces and an unloadable or crashing arbiter fail closed without a traceback.
 '''
-import importlib
 import json
 import os
 import re
@@ -16,11 +15,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import hive_arbiter as ha
+import hive_sterilization as hs
 import hive_team_worktree as htw
+import l1_post_verify as pv
 import pytest
-
-hs = importlib.import_module('hive_sterilization')
-pv = importlib.import_module('l1_post_verify')
 
 ARBITER = Path(ha.__file__).resolve()
 POSIX_LINE = re.compile(r'^.+:\d+:\d+: \[FAIL\] \[ARBITER:\w+\] .+$')
@@ -50,6 +48,17 @@ def cli(*args):
 
 def folded(text):
     return os.path.normcase(str(text))
+
+
+@pytest.fixture(autouse=True)
+def isolated_temp_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    '''Route tempfile.mkdtemp and subprocess TMP/TEMP inside tmp_path so parallel Arbiter runs never collide.'''
+    folder = tmp_path / 'arbiter_tmp'
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, 'tempdir', str(folder))
+    for key in ('TMP', 'TEMP', 'TMPDIR'):
+        monkeypatch.setenv(key, str(folder))
+    return folder
 
 
 def pyright_leftovers():

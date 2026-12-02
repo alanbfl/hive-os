@@ -1,7 +1,6 @@
 '''Tests for Task 15.2: Sprint 21 multi-scenario and anti-happy-path OS integration (SC-01..SC-04).'''
 from __future__ import annotations
 
-import importlib
 import json
 import re
 import subprocess
@@ -9,12 +8,11 @@ import sys
 from pathlib import Path
 
 import hive_doctor
+import hive_recall
 import hive_team_worktree
 import index_builder
 import knowledge_linter
 from test_hive_doctor import Eco, codes, write
-
-hive_recall = importlib.import_module('hive_recall')
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 LIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent

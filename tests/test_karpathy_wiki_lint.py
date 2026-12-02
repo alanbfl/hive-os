@@ -6,13 +6,12 @@ import importlib
 import json
 from pathlib import Path
 
+import hive_recall
 import hive_team_worktree
 import knowledge_linter as kl
+import l1_post_verify as pv
 import pytest
 from test_poteto_sprint7 import LAUNCHER, LAUNCHER_DIR, SCRIPTS_DIR, launch, orders, pad
-
-hive_recall = importlib.import_module('hive_recall')
-pv = importlib.import_module('l1_post_verify')
 
 HIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent
 DESPIECE = HIVE_ROOT / 'DespiecePRO'
