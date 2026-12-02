@@ -18,8 +18,9 @@ try:
     from hive_git_guard import git_main_guard_violation, has_git_commit_subcommand
     from hive_recall import process_pre_invocation
     from hive_peer_mode import (
-        DEBATE_RECORD_REASON, debate_record_shell_violation, is_debate_record, is_protected_path,
+        DEBATE_RECORD_REASON, debate_record_shell_violation, is_debate_record, is_protected_path, is_ssh_path,
         is_team_branch_writable, legacy_launcher_violation, peer_command_decision)
+    from hive_deploy_gate import deploy_command_decision
     from hive_worktree_guard import edit_lock_decision, evidence_file_decision, evidence_shell_violation
     from hive_order_gates import (
         CANONICAL_AST_CHECKER, CODE_DICTATION_REASON, CODE_DICTATION_REGEXES, ORDERS_FILE_NAME, VARIANT_D_ELEMENTS,
@@ -291,6 +292,9 @@ def check_file_write(tool_name, target_file, args):
     if is_tier_1_file(target_file):
         return {"decision": "force_ask", "reason": "CRITICAL PROTECTION: Attempting to modify a Tier 1 Sacred File."}
 
+    if is_ssh_path(target_file):
+        return deny("SSH PROTECTION: writing or editing files under ~/.ssh is forbidden to prevent SSH config/key injection.")
+
     # Debate records are written only by hive_team.py, even where a team/* branch unlocks writes
     if is_debate_record(target_file):
         return deny(DEBATE_RECORD_REASON + f"direct {tool_name} of {target_file} is forbidden.")
@@ -375,7 +379,7 @@ def check_run_command(args, transcript_path, workspace_paths=None):
 
     # Terminal Sterilization: no redirection to code, no inline file writers, no raw python/node (except pytest).
     # The sanctioned `Get-Content orders | claude -p ...` pipeline carries none of these tokens and passes through.
-    sterilization = check_terminal_sterilization(raw_cmdline)
+    sterilization = check_terminal_sterilization(raw_cmdline) or deploy_command_decision(raw_cmdline, args.get("Cwd"))
     if sterilization:
         return sterilization
     peer = (debate_record_shell_violation(raw_cmdline) or evidence_shell_violation(raw_cmdline)

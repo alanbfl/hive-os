@@ -26,7 +26,7 @@ AUTONOMOUS = 'autonomous'
 PAUSED_STATUSES = ('PAUSED_LIMIT', 'PAUSED_DEAD_LOOP', 'PAUSED_RATE_LIMIT', 'PAUSED_WEEKLY_CAP')
 TIER_1_NAMES = ('gemini.md', 'infrastructure.yml', '.env.global', 'docker-compose.yml')
 ENV_TEMPLATE_NAMES = ('.env.example', '.env.sample', '.env.template')
-PROTECTED_HOME_DIRS = ('.gemini', '.claude')
+PROTECTED_HOME_DIRS = ('.gemini', '.claude', '.ssh')
 ALLOW_EDITS_FLAG = '--allow-edits'
 MERGE_FLAG = '--merge'
 ALLOW_TEST_DELETION_FLAG = '--allow-test-deletion'
@@ -127,6 +127,11 @@ def is_team_branch(branch):
 
 def is_inside(path, folder):
     return (normalize_file(path) + '/').startswith(fold(os.path.abspath(folder)) + '/')
+
+
+def is_ssh_path(target_file):
+    """True for any path inside ~/.ssh (blocks writes to ~/.ssh/config, authorized_keys and keys)."""
+    return bool(target_file) and is_inside(target_file, os.path.join(os.path.expanduser('~'), '.ssh'))
 
 
 def is_protected_path(target_file):
