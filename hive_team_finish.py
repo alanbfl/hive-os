@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+import hive_peer_telemetry
 import hive_team_audit
 import hive_team_worktree
 from hive_team_git import (SCRATCH_PREFIX, TeamError, all_changed_files, changed_code_files, git, git_lines, head_tree,
@@ -171,6 +172,7 @@ def gate_review(root: Path, base: str, override: Optional[str], result: dict) ->
     return None
 
 
+@hive_peer_telemetry.trace_finish
 def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optional[str] = None,
                        lesson_topic: Optional[str] = None, lesson_text: Optional[str] = None,
                        lesson_source: str = 'TEAM_DEBATE', arbiter: Optional[Arbiter] = None,

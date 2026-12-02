@@ -413,7 +413,7 @@ def apply_pre_cooldown(root: Path, state: dict, save_fn: Callable[[str, dict], d
     action, resp = check_cooldown(state, resolve_quota_path(), now_epoch)
     if action in ('BLOCKED', 'RESUMED'):
         save_fn(str(root), state)
-    return resp if action == 'BLOCKED' else None
+    return (resp[0], dict(resp[1], pre_cooldown=True)) if action == 'BLOCKED' and resp is not None else None
 
 
 def handle_runner_outcome(code: int, stdout: str, stderr: str, root: Path, state: dict,

@@ -27,6 +27,7 @@ from hive_team_git import (CHANGE_KINDS, EXIT_USAGE, TEAM_PREFIX, TeamError, app
                           checkpoint_round, current_branch, git, require_team_branch, require_workspace,
                           tcr_revert_round, untracked_files, working_tree_hash)
 import hive_order_hash
+import hive_peer_telemetry
 import hive_rate_limit
 import hive_team_audit
 from hive_team_audit import (KIND_NOTES, PEER_DIRECTIVE, READ_ONLY_NOTE, RELAY_NOTE, extract_verdict, parse_mode_instruction,
@@ -219,6 +220,7 @@ def pause(workspace: Path, state: dict, status: str, code: int) -> Tuple[int, di
     return code, {'verdict': status, 'exit_code': code, 'status': status, 'round': state.get('current_round'),
                   'max_rounds': state.get('max_rounds')}
 
+@hive_peer_telemetry.trace_discuss
 def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, allow_edits: bool = False,
                  new_session: bool = False, arbiter_files: Optional[Sequence[str]] = None,
                  runner: Optional[Runner] = None, arbiter: Optional[Arbiter] = None,

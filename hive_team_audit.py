@@ -11,6 +11,7 @@ import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import hive_peer_telemetry
 import hive_team_worktree as worktree
 from hive_team_git import CODE_EXTS, TeamError, current_branch, git, head_tree, require_workspace, resolve_base
 
@@ -124,6 +125,7 @@ def session_log(root: Path) -> List[dict]:
     return [entry for entry in state.get('debate_log') or [] if isinstance(entry, dict)]
 
 
+@hive_peer_telemetry.trace_audit
 def record_audit(workspace: str, verdict: str, checked_files: Sequence[str], note: str,
                  base: Optional[str] = None) -> Tuple[int, dict]:
     '''Records a Gemini Lane B audit in team_session.json after proving 100 percent changed-file coverage and a hunk

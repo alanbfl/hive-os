@@ -20,6 +20,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from urllib.request import pathname2url
 
+import hive_peer_telemetry
 from telemetry_db import is_synthetic_subproject
 
 TOOL = 'hive_retro.py'
@@ -284,15 +285,22 @@ def candidates(groups, min_recurrence):
 def build_report(root, db_path, subproject, min_recurrence, limit, include_synthetic=False, since_days=None,
                  now=None):
     runs, disclaimer_rows, failure_rows = load_telemetry(db_path, subproject)
+    try:
+        peer_rows = hive_peer_telemetry.load_peer_rounds_readonly(db_path, subproject)
+    except sqlite3.Error as exc:
+        raise RetroError(db_path, 'unreadable telemetry database: %s: %s' % (type(exc).__name__, exc)) from exc
     filtered = 0
     if not (include_synthetic or is_synthetic_subproject(subproject)):
         runs, disclaimer_rows, failure_rows, filtered = drop_synthetic(runs, disclaimer_rows, failure_rows)
+        peer_rows = [row for row in peer_rows if not is_synthetic_subproject(row.get('subproject'))]
     all_log_entries, all_diffs, corrupt = scan_recoveries(root, subproject)
     marks = recovery_marks(all_log_entries, all_diffs)
     cutoff = window_cutoff(since_days, now)
     runs = [run for run in runs if in_window(run['timestamp'], cutoff)]
     disclaimer_rows = [row for row in disclaimer_rows if in_window(row[1], cutoff)]
     failure_rows = [row for row in failure_rows if in_window(row[2], cutoff)]
+    peer_rows = [row for row in peer_rows if in_window(row.get('timestamp'), cutoff)]
+    peer_summary = hive_peer_telemetry.summarize_peer_rounds(peer_rows, limit)
     log_entries = [entry for entry in all_log_entries if in_window(entry['timestamp'], cutoff)]
     diffs = [record for record in all_diffs if in_window(record['timestamp'], cutoff)]
     disclaimers = group((ascii_text(phrase), sub) for phrase, _, sub in disclaimer_rows)
@@ -323,7 +331,8 @@ def build_report(root, db_path, subproject, min_recurrence, limit, include_synth
                              for key, value in run.items()} for run in runs[:limit]],
             'recovery_log': log_entries[-limit:], 'recoveries': diffs[-limit:],
             'corrupt_diff_files': corrupt,
-            'recurring_candidates': recurring}
+            'recurring_candidates': recurring,
+            'peer_summary': peer_summary}
 
 
 def format_breakdown(title, groups):
@@ -346,6 +355,11 @@ def format_text(report):
     lines += ['failure: %s count=%d' % (row['signature'], row['count']) for row in report['top_failures']]
     lines += ['recovery: %s task=%s changed=%s' % (item['subproject'], item['task'], item['changed_count'])
               for item in report['recoveries']]
+    peer = report.get('peer_summary') or {}
+    if peer.get('total_events'):
+        lines.append('peer_rounds: total=%d rate_limits=%d cost_usd=%.4f' % (
+            peer['total_events'], peer['rate_limit_hits'], peer['total_cost_usd']))
+        lines += ['peer_defect: %s count=%d' % (row['signature'], row['count']) for row in peer['top_defect_sigs']]
     for item in report['recurring_candidates']:
         message = 'kind=%s count=%d subprojects=%s signature=%s -> %s' % (
             item['kind'], item['count'], ','.join(item['subprojects']), item['signature'], item['recommendation'])
