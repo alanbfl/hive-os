@@ -14,10 +14,17 @@ import re
 from typing import Sequence
 from urllib.parse import urlsplit
 
-PROXY_ENV_RE = re.compile(
-    r'(?:\b(?:http|https|ftp|no|all)_proxy|\bcurl_home|\bwgetrc)\s*='
-    r'|\$env:(?:[a-z0-9_]*_proxy|curl_home|wgetrc)\b'
-    r'|\bset-item\b[^\n;|&]*?\benv:(?:[a-z0-9_]*_proxy|curl_home|wgetrc)\b',
+from hive_deploy_verbs import is_whole_quoted, unquote_token
+
+PROXY_NAME_RE = re.compile(
+    r'\b(?:https?|ftp|all|no)_proxy\b|\bcurl_home\b|\bwgetrc\b|\bxdg_config_home\b',
+    re.IGNORECASE,
+)
+ENV_MUTATE_RE = re.compile(
+    r'\$env:|\$\{env:|\benv:|setenvironmentvariable'
+    r'|\bexport\s+[A-Za-z_][A-Za-z0-9_]*=|\bset\s+["\']?[A-Za-z_][A-Za-z0-9_]*='
+    r'|(?:^|[;&|\n]\s*|\benv\s+)[A-Za-z_][A-Za-z0-9_]*='
+    r'|\b(?:home|userprofile|appdata)\b',
     re.IGNORECASE,
 )
 LOOPBACK_URL_RE = re.compile(
@@ -176,11 +183,14 @@ def _iwr_loopback_ok(args: Sequence[str]) -> bool:
     return url_count >= 1
 
 
-def is_safe_loopback_http(head: str, raw_args: Sequence[str], raw_cmdline: str) -> bool:
+def is_safe_loopback_http(head: str, raw_tokens: Sequence[str], raw_cmdline: str) -> bool:
     '''Returns True only when a mutating curl/wget/iwr command safely targets loopback with allowlisted flags.'''
     raw = str(raw_cmdline or '')
-    if PROXY_ENV_RE.search(raw) or URL_GLOB_IN_RAW_RE.search(raw):
+    if PROXY_NAME_RE.search(raw) or ENV_MUTATE_RE.search(raw) or URL_GLOB_IN_RAW_RE.search(raw):
         return False
+    if head in ('curl', 'wget') and any((not is_whole_quoted(tok)) and ',' in tok for tok in raw_tokens):
+        return False
+    raw_args = [unquote_token(tok) for tok in raw_tokens]
     if head == 'curl':
         return _curl_loopback_ok(raw_args)
     if head == 'wget':

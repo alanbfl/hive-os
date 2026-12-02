@@ -41,7 +41,6 @@ PYTEST_INVOKE_REGEX = (
     r'^\s*(?:(?:&|\.)\s+)?(?:(?:py\.test|pytest)(?:\.exe)?'
     r'|(?:(?:["\']?[^\s"\']*[\\/])?python3?(?:\.exe)?["\']?\s+-m\s+(?:py\.test|pytest)))(?=\s|$)'
 )
-ESCAPED_QUOTE_RE = re.compile(r'[`\\]"')
 
 # Helper scripts L0 may run, pinned to their live location: skill-native scripts in their skill directory and the
 # canonical Hive tools in the single Hive scripts directory (HIVE_SCRIPTS_DIR, else HIVE_ROOT\scripts).
@@ -88,10 +87,11 @@ def is_genuine_pytest(cmdline):
     return found
 
 def has_unapproved_interpreter(cmdline):
-    """True when any statement runs a raw interpreter that is neither an approved helper nor a pytest call."""
+    """True when any statement (or backtick sub-segment) runs an interpreter that is neither helper nor pytest."""
     for stmt in split_statements(cmdline):
-        if re.search(RAW_INTERP_REGEX, without_helper_runs(stmt), re.IGNORECASE) and not is_statement_pytest(stmt):
-            return True
+        for seg in stmt.split('`'):
+            if re.search(RAW_INTERP_REGEX, without_helper_runs(seg), re.IGNORECASE) and not is_statement_pytest(seg):
+                return True
     return False
 
 def read_only_reconciler(cmdline, match):
@@ -142,10 +142,8 @@ def check_terminal_sterilization(cmdline):
     if any(re.search(INLINE_INTERP_REGEX, v, re.IGNORECASE) for v in views):
         return deny(STERILIZATION_REASON + "raw `python -c` / `node -e` execution is forbidden (it is the classic code-mutation backdoor).")
 
-    # Every statement running a raw interpreter must itself be a genuine pytest call or an approved helper run.
-    if has_unapproved_interpreter(stripped):
-        return deny(ZERO_TRUST_HANDOFF_REASON)
-    if raw != stripped and ESCAPED_QUOTE_RE.search(raw) and has_unapproved_interpreter(raw):
+    # Every statement (on both stripped and raw views) running a raw interpreter must be a genuine pytest or helper run.
+    if has_unapproved_interpreter(stripped) or has_unapproved_interpreter(raw):
         return deny(ZERO_TRUST_HANDOFF_REASON)
 
     return None

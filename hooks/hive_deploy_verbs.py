@@ -21,7 +21,8 @@ ENV_ASSIGN_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
     r'\bexport\s+' + SENSITIVE_ENV_RE + r'\s*=',
     r'(?:^|[;&|\n]\s*|\benv\s+)(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*' + SENSITIVE_ENV_RE + r'=',
     r'(?:>>?|\b(?:set-content|add-content|out-file|tee|cp|copy-item|mv|move-item|ni|new-item|'
-    r'writealltext|writeallbytes|writealllines)\b|\bsed\b[^\n;&]*?-i\b)[^\n;|&]*?[\\/]\.ssh\b',
+    r'writealltext|writeallbytes|writealllines)\b|\bsed\b[^\n;&]*?-i\b)[^\n;|&]*?'
+    r'(?:[\\/]\.ssh\b|(?:[\\/]|[\s"\'])[._]curlrc\b|(?:[\\/]|[\s"\'])\.wgetrc\b)',
     r'\b(?:cd|sl|set-location)\b[^\n;|&]*?[\\/]\.ssh\b[^\n]*?[;&\n][^\n]*?\b'
     r'(?:set-content|add-content|out-file|ni|new-item|tee|>>?)',
 ))

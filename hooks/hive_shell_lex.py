@@ -266,8 +266,8 @@ def _iwr_mutates(lows: Sequence[str]) -> bool:
 def _classify_one(tokens: List[str], raw_cmdline: str = '') -> Optional[dict]:
     if not tokens:
         return None
-    head, raw_args = base_cmd(tokens[0]), [unquote_token(t) for t in tokens[1:]]
-    args = [deescape_arg(t) for t in tokens[1:]]
+    head, raw_tokens = base_cmd(tokens[0]), tokens[1:]
+    args = [deescape_arg(t) for t in raw_tokens]
     lows = [a.lower() for a in args]
     if head in REMOTE_SHELL_BINS:
         return _hit(head, tokens, is_ssh=(head == 'ssh'))
@@ -307,11 +307,11 @@ def _classify_one(tokens: List[str], raw_cmdline: str = '') -> Optional[dict]:
         verb = next((s for s in _non_flag_args(lows, SUB_VAL_FLAGS['systemctl']) if s in SYSTEMCTL_MUTATE), None)
         return _hit('systemctl ' + (verb or 'remote'), tokens) if (remote or verb) else None
     if head == 'curl' and _curl_mutates(args, lows):
-        return None if is_safe_loopback_http(head, raw_args, raw_cmdline) else _hit('curl', tokens)
+        return None if is_safe_loopback_http(head, raw_tokens, raw_cmdline) else _hit('curl', tokens)
     if head == 'wget' and _wget_mutates(lows):
-        return None if is_safe_loopback_http(head, raw_args, raw_cmdline) else _hit('wget', tokens)
+        return None if is_safe_loopback_http(head, raw_tokens, raw_cmdline) else _hit('wget', tokens)
     if head in IWR_BINS and _iwr_mutates(lows):
-        return None if is_safe_loopback_http(head, raw_args, raw_cmdline) else _hit(head, tokens)
+        return None if is_safe_loopback_http(head, raw_tokens, raw_cmdline) else _hit(head, tokens)
     if head in SCRIPT_RUNNERS:
         subs = _non_flag_args(lows, SUB_VAL_FLAGS['npm'])
         if 'publish' in subs:
