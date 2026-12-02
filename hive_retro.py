@@ -117,7 +117,7 @@ def load_telemetry(db_path, subproject):
             if not all(table in present for table in TABLES):
                 return [], [], []
             sql, params = scoped('SELECT ' + ', '.join(RUN_FIELDS) + ' FROM runs', subproject, 'subproject')
-            runs = [dict(zip(RUN_FIELDS, row)) for row in conn.execute(sql + ' ORDER BY timestamp DESC', params)]
+            runs = [dict(zip(RUN_FIELDS, row, strict=True)) for row in conn.execute(sql + ' ORDER BY timestamp DESC', params)]
             sql, params = scoped('SELECT d.phrase, r.timestamp, r.subproject FROM disclaimers d '
                                  'JOIN runs r ON r.id = d.run_id', subproject, 'r.subproject')
             disclaimers = list(conn.execute(sql, params))
@@ -195,8 +195,9 @@ def group(items):
         entry = groups.setdefault(signature, {'signature': signature, 'count': 0, 'subprojects': set()})
         entry['count'] += 1
         entry['subprojects'].add(ascii_text(subproject or 'unknown'))
-    rows = [dict(entry, subprojects=sorted(entry['subprojects'])) for entry in groups.values()]
-    return sorted(rows, key=lambda row: (-row['count'], row['signature']))
+    rows = [{'signature': e['signature'], 'count': e['count'], 'subprojects': sorted(e['subprojects'])}
+            for e in groups.values()]
+    return sorted(rows, key=lambda row: (-int(row['count']), str(row['signature'])))
 
 
 def workspaces(root, subproject):
