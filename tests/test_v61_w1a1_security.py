@@ -281,7 +281,7 @@ def test_sc03_finish_loads_verifiers_from_live_dir_not_worktree(lane, monkeypatc
     mark = lane.tmp / 'poison.mark'
     poison = 'import pathlib\npathlib.Path(%r).write_text("x")\n' % str(mark)
     commit(lane.tree, {name + '.py': poison for name in fin.VERIFIERS})
-    assert review(lane, ' '.join('%s.py:1' % n for n in fin.VERIFIERS) + '\nVERDICT: AGREE')[0] == 0
+    assert review(lane, ' '.join('%s.py:1' % n for n in fin.VERIFIERS) + '\nVERDICT: AGREE', model='opus')[0] == 0
     monkeypatch.chdir(lane.tree)
     monkeypatch.syspath_prepend(str(lane.tree))
     for name in fin.VERIFIERS:
@@ -290,6 +290,42 @@ def test_sc03_finish_loads_verifiers_from_live_dir_not_worktree(lane, monkeypatc
     assert (code, out['verdict']) == (0, 'MERGED') and not mark.exists()
     for name in fin.VERIFIERS:
         assert Path(str(sys.modules[name].__file__)).resolve() == (fin.LIVE_DIR / (name + '.py')).resolve()
+
+
+def test_sc03_lane_a_hive_security_file_requires_opus(lane):
+    '''SC-03: Lane A edits touching Hive OS security/verifier files fail SECURITY_ARCH with Sonnet and pass with Opus.'''
+    commit(lane.tree, {'hive_enforcer.py': 'X = 1\n'})
+    assert review(lane, 'hive_enforcer.py:1 ok.\nVERDICT: AGREE', model='sonnet')[0] == 0
+    code, out = finish(lane)
+    assert (code, out['verdict'], out['merged']) == (1, 'SECURITY_ARCH', False)
+    assert review(lane, 'hive_enforcer.py:1 verified.\nVERDICT: AGREE', model='opus')[0] == 0
+    assert finish(lane)[1]['verdict'] == 'MERGED'
+
+
+def test_sc03_uncommitted_review_requires_hunk_citations(lane):
+    '''SC-03: review_citations inspects working-tree edits so uncommitted changes cannot bypass hunk citations.'''
+    write(lane.tree / 'src' / 'app.py', 'VALUE = 99\n')
+    code, out = review(lane, 'Looks fine.\nVERDICT: AGREE')
+    assert (code, out['verdict']) == (1, 'HOLLOW_REVIEW')
+    code, out = review(lane, AGREE_APP)
+    assert (code, out['verdict']) == (0, 'AGREE')
+
+
+def test_sc03_conftest_only_helper_weakening_is_caught(tmp_path):
+    '''SC-03: weakening a conftest.py helper without touching test_*.py still triggers ASSERTION_DROP.'''
+    conf = 'def check_val(v):\n    assert v == 2\n'
+    test_src = 'from conftest import check_val\n\ndef test_a():\n    check_val(2)\n'
+    repo = build(tmp_path, {'tests/conftest.py': conf, 'tests/test_c.py': test_src}, tests=False)
+    write(repo / 'tests' / 'conftest.py', 'def check_val(v):\n    return v\n')
+    res = integrity.check_test_integrity(str(repo), [str(repo / 'tests' / 'conftest.py')], 'main')
+    assert any('TEST_INTEGRITY:ASSERTION_DROP' in item for item in res['findings'])
+
+
+def test_sc04_default_hooks_dir_targets_live_antigravity_or_bundled(monkeypatch):
+    '''SC-04: default_hooks_dir resolves to scripts/hooks if present else ~/.gemini/antigravity, never l1-order-compiler.'''
+    monkeypatch.delenv('HIVE_HOOKS_DIR', raising=False)
+    resolved = audit.default_hooks_dir()
+    assert resolved.name in ('hooks', 'antigravity') and 'l1-order-compiler' not in str(resolved)
 
 
 BASE_TESTS = ('import pytest\n\ndef test_a():\n    assert f(1) == 3\n    assert f(2) == 4\n\n'

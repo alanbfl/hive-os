@@ -69,21 +69,24 @@ def verify_citations(text: str, hunks: Dict[str, list], files: Sequence[str]) ->
 
 
 def review_citations(root: Path, text: str) -> Optional[bool]:
-    '''Hunk citation verdict of a read-only review of the committed branch diff; None when there is no code diff.'''
+    '''Hunk citation verdict of a read-only review of the working-tree diff vs base; None when no code diff exists.'''
     try:
         base = resolve_base(root, None)
     except TeamError:
         return None
     if current_branch(root) == base:
         return None
-    diff = worktree.inspect_diff(root, base)
+    diff = worktree.inspect_working_diff(root, base)
     files = code_files(diff)
     return verify_citations(text, diff['hunks'], files)[0] if files else None
 
 
 def default_hooks_dir() -> Path:
     override = os.environ.get('HIVE_HOOKS_DIR')
-    return Path(override) if override else Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts'
+    if override:
+        return Path(override)
+    bundled = Path(__file__).resolve().parent / 'hooks'
+    return bundled if bundled.is_dir() else Path.home() / '.gemini' / 'antigravity'
 
 
 def head_sha(root: Path) -> Optional[str]:

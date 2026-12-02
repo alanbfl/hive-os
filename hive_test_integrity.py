@@ -256,12 +256,29 @@ def relative_names(root: Path, files: Sequence[str]) -> List[str]:
     return list(dict.fromkeys(names))
 
 
+def expand_test_targets(root: Path, rels: Sequence[str]) -> List[str]:
+    '''Returns modified test files plus sibling test files whenever a conftest.py helper file was modified.'''
+    selected = [rel for rel in rels if is_test_file(rel) and (root / rel).is_file()]
+    for rel in rels:
+        if PurePosixPath(rel).name != 'conftest.py':
+            continue
+        folder = root / PurePosixPath(rel).parent
+        if not folder.is_dir():
+            continue
+        for child in sorted(folder.iterdir()):
+            if child.is_file() and is_test_file(child.name):
+                sib = child.relative_to(root).as_posix()
+                if sib not in selected:
+                    selected.append(sib)
+    return selected
+
+
 def check_test_integrity(workspace: str, files: Sequence[str], base_ref: str = 'HEAD',
                          allow_test_deletion: bool = False) -> dict:
     '''Returns {'findings': [POSIX lines], 'expectation_changes': [POSIX advisories]}; findings are empty when
     allow_test_deletion is True. The collect-only comparison is skipped when pytest is unavailable.'''
     root = Path(workspace).resolve()
-    tests = [rel for rel in relative_names(root, files) if is_test_file(rel) and (root / rel).is_file()]
+    tests = expand_test_targets(root, relative_names(root, files))
     findings, advice = [], []
     for rel in tests:
         new_found, new_advice = check_file(str(root), rel, base_ref)

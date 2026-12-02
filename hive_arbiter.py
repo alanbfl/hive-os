@@ -172,8 +172,10 @@ def run_ruff(workspace, py_files):
 def pyright_config(workspace, py_files):
     """Returns the basic-mode pyright config that resolves local project imports of py_files."""
     parents = [os.path.dirname(path) for path in py_files]
-    extra = [workspace, os.path.join(workspace, 'src')] + parents + [os.path.dirname(path) for path in parents]
-    roots = tuple(os.path.normcase(root) + os.sep for root in (SCRIPTS_DIR, GEMINI_DIR))
+    extra = [workspace, os.path.join(workspace, 'src'), os.path.join(workspace, 'hooks')] + parents + [
+        os.path.dirname(path) for path in parents]
+    worktree_scripts = os.path.normcase(os.path.join(os.path.dirname(SCRIPTS_DIR), '.worktrees', 'scripts-'))
+    roots = tuple(os.path.normcase(root) + os.sep for root in (SCRIPTS_DIR, GEMINI_DIR)) + (worktree_scripts,)
     extra += [SCRIPTS_DIR] + (list(HIVE_OS_DIRS) if any(
         os.path.normcase(os.path.abspath(path)).startswith(roots) for path in py_files) else [])
     unique = list(dict.fromkeys(os.path.abspath(item) for item in extra if os.path.isdir(item)))

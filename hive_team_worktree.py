@@ -8,14 +8,17 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hive_team_git import TEAM_PREFIX, TeamError, current_branch, git, git_z, require_workspace, working_tree_changes
+from hive_team_git import (CODE_EXTS, TEAM_PREFIX, TeamError, current_branch, git, git_z, require_workspace,
+                           untracked_files, working_tree_changes)
 
 DEFAULT_WORKTREES = Path(os.environ.get('HIVE_ROOT', r'C:\The_Hive')) / '.worktrees'
-SECURITY_FILES = frozenset((
-    'hive_arbiter.py', 'hive_test_ratchet.py', 'hive_test_integrity.py', 'hive_suite.py', 'conftest.py', 'pytest.ini',
-    'hive_enforcer.py', 'hive_git_guard.py', 'hive_sterilization.py', 'hive_peer_mode.py', 'hive_team.py',
-    'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_audit.py', 'hive_order_hash.py', 'stop_sentinel.py',
-    'hive_recall.py'))
+HIVE_SECURITY_FILES = frozenset((
+    'hive_arbiter.py', 'hive_test_ratchet.py', 'hive_test_integrity.py', 'hive_suite.py',
+    'hive_enforcer.py', 'hive_git_guard.py', 'hive_sterilization.py', 'hive_peer_mode.py', 'hive_worktree_guard.py',
+    'hive_team.py', 'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_audit.py', 'hive_order_hash.py',
+    'stop_sentinel.py', 'hive_recall.py'))
+TEST_CONFIG_FILES = frozenset(('conftest.py', 'pytest.ini'))
+SECURITY_FILES = HIVE_SECURITY_FILES | TEST_CONFIG_FILES
 SECURITY_SUFFIXES = ('.hive/suite.json',)
 PROTECTED = ('main', 'master', 'head')
 HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')
@@ -81,19 +84,20 @@ def create_worktree(workspace: str, slug: str, worktrees_root: Optional[str] = N
             'primary': str(primary), 'base_head': git(primary, 'rev-parse', 'HEAD')[1].strip()}
 
 
+def is_hive_security_path(relpath: str) -> bool:
+    path = relpath.replace('\\', '/')
+    return path.rsplit('/', 1)[-1] in HIVE_SECURITY_FILES or path.endswith(SECURITY_SUFFIXES)
+
+
 def is_security_path(relpath: str) -> bool:
     path = relpath.replace('\\', '/')
     return path.rsplit('/', 1)[-1] in SECURITY_FILES or path.endswith(SECURITY_SUFFIXES)
 
 
-def inspect_diff(root: Path, base: str) -> Dict[str, Any]:
-    '''Cumulative base...HEAD diff: files, total changed lines, new-side hunk line ranges per file and the
-    security or verifier files touched (security_arch is True when any exist).'''
-    files = git_z(root, 'diff', '--name-only', '-z', '--no-renames', base + '...HEAD')
-    code, out = git(root, 'diff', '-U0', '--no-renames', '--no-color', base + '...HEAD')
+def parse_hunks(diff_text: str) -> Tuple[Dict[str, List[Tuple[int, int]]], int]:
     hunks: Dict[str, List[Tuple[int, int]]] = {}
     current, header, total = None, False, 0
-    for line in (out.splitlines() if code == 0 else []):
+    for line in diff_text.splitlines():
         if line.startswith('diff --git '):
             current, header = None, True
             continue
@@ -109,9 +113,44 @@ def inspect_diff(root: Path, base: str) -> Dict[str, Any]:
             hunks[current].append((start, start + max(size, 1) - 1))
         elif line[:1] in ('+', '-'):
             total += 1
+    return hunks, total
+
+
+def inspect_diff(root: Path, base: str) -> Dict[str, Any]:
+    '''Cumulative base...HEAD diff: files, total changed lines, new-side hunk line ranges per file and the
+    security or verifier files touched (security_arch is True when any exist).'''
+    files = git_z(root, 'diff', '--name-only', '-z', '--no-renames', base + '...HEAD')
+    code, out = git(root, 'diff', '-U0', '--no-renames', '--no-color', base + '...HEAD')
+    hunks, total = parse_hunks(out if code == 0 else '')
     security = [name for name in files if is_security_path(name)]
+    hive_security = [name for name in files if is_hive_security_path(name)]
     return {'files': files, 'total_lines': total, 'hunks': hunks, 'security_files': security,
-            'security_arch': bool(security)}
+            'security_arch': bool(security), 'hive_security_files': hive_security,
+            'hive_security_arch': bool(hive_security)}
+
+
+def inspect_working_diff(root: Path, base: str) -> Dict[str, Any]:
+    '''Working-tree diff against merge-base(base, HEAD) plus untracked code files, matching working_tree_hash.'''
+    mb_code, mb_out = git(root, 'merge-base', base, 'HEAD')
+    anchor = mb_out.strip() if mb_code == 0 and mb_out.strip() else base
+    files = git_z(root, 'diff', '--name-only', '-z', '--no-renames', anchor)
+    code, out = git(root, 'diff', '-U0', '--no-renames', '--no-color', anchor)
+    hunks, total = parse_hunks(out if code == 0 else '')
+    for rel in untracked_files(root):
+        if rel not in files:
+            files.append(rel)
+        if rel.endswith(CODE_EXTS) and rel not in hunks:
+            try:
+                lines = len((root / rel).read_text(encoding='utf-8', errors='replace').splitlines())
+            except OSError:
+                lines = 1
+            hunks[rel] = [(1, max(lines, 1))]
+            total += max(lines, 1)
+    security = [name for name in files if is_security_path(name)]
+    hive_security = [name for name in files if is_hive_security_path(name)]
+    return {'files': files, 'total_lines': total, 'hunks': hunks, 'security_files': security,
+            'security_arch': bool(security), 'hive_security_files': hive_security,
+            'hive_security_arch': bool(hive_security)}
 
 
 def merge_ff_only(root: Path, branch: str, base: str) -> Tuple[bool, str, str]:

@@ -1,12 +1,13 @@
 '''Wave P1 Order 1C: the tokenized ref-target guard keeps L0 from moving main/master of a Hive product subproject.'''
+import importlib
 import subprocess
 import types
 
 import pytest
 
-import hive_enforcer
-import hive_git_guard as hgg
-import hive_peer_mode as hpm
+hive_enforcer = importlib.import_module('hive_enforcer')
+hgg = importlib.import_module('hive_git_guard')
+hpm = importlib.import_module('hive_peer_mode')
 
 GIT_ID = (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'), ('commit.gpgsign', 'false'),
           ('core.autocrlf', 'false'))
@@ -292,11 +293,13 @@ def test_sc02_non_git_directory_is_exempt(tmp_path):
 
 
 def test_sc02_hive_scripts_os_repository_is_exempt(tmp_path, monkeypatch):
-    '''SC-02: the canonical Hive scripts repository is an OS repository, never guarded.'''
+    '''SC-02 / V6.1 W1a-2: the live Hive scripts repository is now pinned on main and guarded against ref moves.'''
     repo = make_repo(tmp_path / 'scripts_os')
     monkeypatch.setattr(hpm, 'HIVE_SCRIPTS_DIR', str(repo))
-    assert verdict('git merge team/x', repo) is None
-    assert verdict('git commit -am os', repo) is None
+    assert_denied('git merge team/x', repo)
+    assert_denied('git commit -am os', repo)
+    assert_denied('git checkout -b team/x', repo)
+    assert verdict('git status', repo) is None
 
 
 @pytest.mark.parametrize('home_dir', ['.gemini', '.claude'])
