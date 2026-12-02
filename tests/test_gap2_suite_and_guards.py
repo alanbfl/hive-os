@@ -3,6 +3,7 @@
 SC-01 HAPPY_PATH, SC-02 NO_OP, SC-03 EDGE_CONFLICT and SC-04 FAILURE_RECOVERY of the order are traced by name.
 '''
 import datetime as dt
+import importlib
 import json
 import os
 import re
@@ -10,12 +11,13 @@ import subprocess
 
 import pytest
 
-import hive_enforcer
-import hive_peer_mode as hpm
 import hive_suite
 import hive_team
 import hive_team_git
 import hive_test_ratchet
+
+hive_enforcer = importlib.import_module('hive_enforcer')
+hpm = importlib.import_module('hive_peer_mode')
 
 CALC = ('def test_add():\n    assert 1 + 1 == 2\n\n\ndef test_sub():\n    assert 2 - 1 == 1\n\n\n'
         'class TestOps:\n    def test_mul(self):\n        assert 2 * 2 == 4\n')
@@ -88,10 +90,11 @@ class FakeRunner:
         return 0, json.dumps(dict(META, session_id='sess-g2', result='Looks good.\nVERDICT: AGREE')), ''
 
 
-def review(repo, tmp_path):
+def review(repo, tmp_path, model=None):
     brief = tmp_path / 'brief.md'
     write(brief, 'Review the branch.\n')
-    return hive_team.discuss_peer(str(repo), str(brief), runner=FakeRunner(), live_root=tmp_path / 'hive')
+    return hive_team.discuss_peer(str(repo), str(brief), model=model, runner=FakeRunner(),
+                                  live_root=tmp_path / 'hive')
 
 
 def fake_suite(verdict='PASS'):
@@ -293,7 +296,10 @@ def test_sc03_conftest_deselection_is_test_not_executed(tmp_path):
     review(repo, tmp_path)
     main_before = git(repo, 'rev-parse', 'main')
     code, outcome = hive_team.finish_team_branch(str(repo), merge=True, arbiter=pass_arbiter)
-    assert (code, outcome['verdict'], outcome['merged']) == (1, 'SUITE_FAILED', False)
+    assert (code, outcome['verdict'], outcome['merged']) == (1, 'ARBITER_FAILED', False)
+    code2, outcome2 = hive_team.finish_team_branch(str(repo), merge=True, arbiter=pass_arbiter,
+                                                   allow_test_deletion=True)
+    assert (code2, outcome2['verdict'], outcome2['merged']) == (1, 'SUITE_FAILED', False)
     assert git(repo, 'rev-parse', 'main') == main_before
 
 
@@ -393,6 +399,10 @@ def test_sc04_invalid_base_or_head_suite_json_fails_closed(tmp_path, base_cfg, h
     result = run(repo)
     assert result['verdict'] == 'FAIL' and codes(result['findings']) == {'SUITE_CONFIG_INVALID'}
     review(repo, tmp_path)
+    if head_cfg is not None:
+        code, outcome = hive_team.finish_team_branch(str(repo), merge=True, arbiter=pass_arbiter)
+        assert (code, outcome['verdict'], outcome['merged']) == (1, 'SECURITY_ARCH', False)
+        review(repo, tmp_path, model='opus')
     code, outcome = hive_team.finish_team_branch(str(repo), merge=True, arbiter=pass_arbiter)
     assert (code, outcome['verdict'], outcome['merged']) == (1, 'SUITE_FAILED', False)
 

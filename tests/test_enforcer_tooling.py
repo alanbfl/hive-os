@@ -14,9 +14,11 @@ ENFORCER_DIR = Path(os.environ.get(
     'HIVE_ENFORCER_DIR', str(Path.home() / '.gemini' / 'antigravity')))
 sys.path.insert(0, str(ENFORCER_DIR))
 
+import hive_team_worktree
+
 hive_enforcer = importlib.import_module('hive_enforcer')
 
-HIVE_ROOT = Path(__file__).resolve().parent.parent.parent
+HIVE_ROOT = hive_team_worktree.primary_root(Path(__file__).resolve().parent.parent).parent
 LESSONS_PATH = HIVE_ROOT / '.agents' / 'knowledge' / 'LESSONS.md'
 CANONICAL = ('C:\\Users\\alanb\\.gemini\\config\\skills\\ast-quality-auditor'
              '\\scripts\\ast_checker.py')

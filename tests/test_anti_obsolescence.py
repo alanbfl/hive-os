@@ -18,15 +18,19 @@ import pytest
 import hive_doctor
 import hive_eval
 import hive_eval_cases
-import hive_sterilization
+import hive_team_worktree
 import index_builder
 import telemetry_db
 
+hive_sterilization = importlib.import_module('hive_sterilization')
+
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-LIVE_ROOT = SCRIPTS_DIR.parent
+LIVE_SCRIPTS = hive_team_worktree.primary_root(SCRIPTS_DIR)
+LIVE_ROOT = LIVE_SCRIPTS.parent
 LIVE_DB = LIVE_ROOT / '.scratchpad' / 'hive_telemetry.db'
 SKILL_SCRIPTS_DIR = Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts'
 TELEMETRY, RETRO, EVAL = (SCRIPTS_DIR / name for name in ('telemetry_db.py', 'hive_retro.py', 'hive_eval.py'))
+LIVE_EVAL = LIVE_SCRIPTS / 'hive_eval.py'
 POSIX_ERROR = re.compile(r'^.+:\d+:\d+: \[ERROR\] .+$', re.MULTILINE)
 SUMMARY_KEYS = {'total_runs', 'pass_count', 'fail_count', 'success_rate', 'disclaimer_violations',
                 'recovery_count', 'diff_count', 'corrupt_diffs'}
@@ -285,7 +289,7 @@ def test_sc03_sterilization_allows_only_read_only_canonical_eval():
     '''SC-03: L0 may run the canonical hive_eval.py read-only; the deleted skill path, telemetry_db.py and
     write modes stay denied.'''
     check = hive_sterilization.check_terminal_sterilization
-    canonical, stray = str(EVAL), str(SKILL_SCRIPTS_DIR / 'hive_eval.py')
+    canonical, stray = str(LIVE_EVAL), str(SKILL_SCRIPTS_DIR / 'hive_eval.py')
     assert check('python ' + canonical + ' weekly-audit --json') is None
     assert check('python "' + canonical + '" benchmark --mode dry-run --json') is None
     for command in ('python ' + stray + ' weekly-audit', 'python -I ' + canonical + ' ablation',
@@ -402,7 +406,7 @@ def test_sc01_stamp_writes_atomic_ascii_json_and_recall_alerts_when_old(tmp_path
     old = stamp_at(tmp_path / 'old.json', '2026-11-18T12:00:00Z')
     alert = recall.get_weekly_audit_alert(str(old), now=NOW)
     assert alert.startswith('[WEEKLY AUDIT DUE]') and '7 days' in alert and 'NO_OP_HEALTHY' in alert
-    assert str(EVAL) + ' weekly-audit --stamp --json' in alert and recall.HIVE_EVAL_PATH == str(EVAL)
+    assert str(LIVE_EVAL) + ' weekly-audit --stamp --json' in alert and recall.HIVE_EVAL_PATH == str(LIVE_EVAL)
     message = recall.process_pre_invocation({'workspacePaths': [str(tmp_path)]})['injectSteps'][0]['ephemeralMessage']
     assert message.endswith(recall.L0_MULTI_SCENARIO_MANDATE)
 
@@ -435,7 +439,7 @@ def test_sc03_missing_or_corrupt_stamp_alerts_without_raising(tmp_path, recall, 
 def test_sc03_sterilization_allows_stamp_but_denies_write_modes():
     '''SC-03: weekly-audit --stamp --json is allowed on the canonical tool; --out and --mode live stay denied.'''
     check = hive_sterilization.check_terminal_sterilization
-    canonical = str(EVAL)
+    canonical = str(LIVE_EVAL)
     assert check('python ' + canonical + ' weekly-audit --stamp --json') is None
     assert check('python ' + canonical + ' weekly-audit --stamp --out x.json') is not None
     assert check('python ' + canonical + ' benchmark --stamp --mode live') is not None

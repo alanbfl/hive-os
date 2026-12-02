@@ -3,6 +3,7 @@ hive_os_reconciler.py and l1_post_verify.py across the 5 onboarded subprojects, 
 background-task yield, and the QUALITY_BACKLOG.md record of queued EXP-003 and parked Wave P3.'''
 from __future__ import annotations
 
+import importlib
 import re
 import shutil
 import sys
@@ -11,17 +12,19 @@ from typing import Any, cast
 
 import hive_doctor
 import hive_eval_experiment
+import hive_team_worktree
 import index_builder as ib
-import hive_os_reconciler as rc
 import knowledge_linter as kl
-import l1_post_verify as pv
 import pytest
-import stop_sentinel
 import telemetry_db
 from test_poteto_sprint7 import orders
 
+rc = importlib.import_module('hive_os_reconciler')
+pv = importlib.import_module('l1_post_verify')
+stop_sentinel = importlib.import_module('stop_sentinel')
+
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
-HIVE_ROOT = SCRIPTS_DIR.parent
+HIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent
 KNOWLEDGE = HIVE_ROOT / '.agents' / 'knowledge'
 SUBPROJECTS = ('HAOS', 'Omada', 'Baseline', '3d', 'DespiecePRO')
 GOVERNANCE_DOCS = ('CLAUDE.md', 'AGENTS.md')
@@ -235,6 +238,7 @@ def test_sc04_backlog_records_exp003_and_parked_wave_p3():
 def test_sc04_targets_are_ascii_lf_and_under_budget():
     '''SC-04: the Python targets and the onboarder skill stay pure ASCII, LF only, and under 500 lines.'''
     skill = Path.home() / '.gemini' / 'config' / 'skills' / 'project-onboarder' / 'SKILL.md'
+    assert stop_sentinel.__file__ is not None
     for path in (Path(stop_sentinel.__file__), SCRIPTS_DIR / 'knowledge_linter.py', Path(__file__), skill):
         raw = path.read_bytes()
         assert b'\r' not in raw and raw.decode('ascii') and len(raw.splitlines()) < 500, path

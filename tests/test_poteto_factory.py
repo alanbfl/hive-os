@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +10,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hive_team_worktree
 from test_poteto_sprint7 import LAUNCHER_DIR, SCRIPTS_DIR, launch, launcher, orders, pad, telemetry, workspace
 
 __all__ = ('launcher', 'workspace')
@@ -19,7 +19,7 @@ AUDITOR_DIR = Path.home() / '.gemini' / 'config' / 'skills' / 'ast-quality-audit
 AUDITOR = AUDITOR_DIR / 'ast_checker.py'
 COMPACTOR = SCRIPTS_DIR / 'loop_compactor.py'
 COMPACTOR_STRAY = LAUNCHER_DIR / 'loop_compactor.py'
-PROJECT_DIR = SCRIPTS_DIR.parent / 'DespiecePRO'
+PROJECT_DIR = hive_team_worktree.primary_root(SCRIPTS_DIR).parent / 'DespiecePRO'
 REAL_RUN = subprocess.run
 HASH, AT = '#', '@'
 NOQA = HASH + ' no' + 'qa'

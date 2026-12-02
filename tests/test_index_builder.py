@@ -6,11 +6,12 @@ import re
 import sys
 from pathlib import Path
 
+import hive_team_worktree
 import index_builder as ib
 import pytest
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-HIVE_ROOT = SCRIPTS_DIR.parent
+HIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent
 STRAY = Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts' / 'index_builder.py'
 IPV4 = re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b')
 INFRA = '\n'.join((

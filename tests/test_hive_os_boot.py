@@ -3,6 +3,7 @@ lifecycle, including atomic Mode 1 onboarding (SC-01), UNONBOARDED no-heal (SC-0
 recovery diagnostics (SC-04).'''
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import subprocess
@@ -10,18 +11,20 @@ import sys
 from pathlib import Path
 from typing import Iterator, Optional
 
-import hive_enforcer as he
-import hive_governance as hg
-import hive_os_reconciler as rc
-import hive_recall
-import hive_sterilization as hs
+import hive_team_worktree
 import index_builder as ib
 import knowledge_linter as kl
-import l1_post_verify as pv
 import pytest
 
+he = importlib.import_module('hive_enforcer')
+hg = importlib.import_module('hive_governance')
+rc = importlib.import_module('hive_os_reconciler')
+hive_recall = importlib.import_module('hive_recall')
+hs = importlib.import_module('hive_sterilization')
+pv = importlib.import_module('l1_post_verify')
+
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
-HIVE_ROOT = SCRIPTS_DIR.parent
+HIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent
 LIVE_INDEX = HIVE_ROOT / '.agents' / 'knowledge' / 'INDEX.md'
 LIVE_SUBPROJECTS = ('3d', 'Baseline', 'DespiecePRO', 'HAOS', 'Omada')
 IDEA_TITLES = {

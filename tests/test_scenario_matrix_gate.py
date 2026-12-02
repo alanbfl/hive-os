@@ -11,8 +11,10 @@ from pathlib import Path
 
 import pytest
 
+import hive_team_worktree
+
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-HIVE_ROOT = SCRIPTS_DIR.parent
+HIVE_ROOT = hive_team_worktree.primary_root(SCRIPTS_DIR).parent
 LAUNCHER_DIR = Path(os.environ.get('HIVE_L1_LAUNCHER_DIR', str(
     Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts')))
 ENFORCER_DIR = Path(os.environ.get('HIVE_ENFORCER_DIR', str(Path.home() / '.gemini' / 'antigravity')))
@@ -123,7 +125,7 @@ def write(path, text):
     return path
 
 
-def traced_workspace(tmp_path, response=PASS_RESPONSE, test_body=TRACED_TEST, yaml_body=None):
+def traced_workspace(tmp_path, response: str | None = PASS_RESPONSE, test_body=TRACED_TEST, yaml_body=None):
     root = tmp_path / 'Proj'
     targets = [write(root / 'tests' / 'test_feature.py', test_body)]
     if yaml_body is not None:

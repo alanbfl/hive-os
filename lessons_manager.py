@@ -25,7 +25,31 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence
 
-HIVE_ROOT = Path(__file__).resolve().parent.parent
+
+def resolve_hive_root() -> Path:
+    '''Return HIVE_ROOT env or the polyrepo root, resolving linked git worktrees to the primary checkout.'''
+    override = os.environ.get('HIVE_ROOT')
+    if override:
+        return Path(override).resolve()
+    scripts_dir = Path(__file__).resolve().parent
+    dot_git = scripts_dir / '.git'
+    if dot_git.is_file():
+        try:
+            text = dot_git.read_text(encoding='utf-8', errors='replace').strip()
+            if text.startswith('gitdir:'):
+                git_dir = Path(text.split(':', 1)[1].strip())
+                if not git_dir.is_absolute():
+                    git_dir = (scripts_dir / git_dir).resolve()
+                common_file = git_dir / 'commondir'
+                if common_file.is_file():
+                    rel = common_file.read_text(encoding='utf-8', errors='replace').strip()
+                    return (git_dir / rel).resolve().parent.parent
+        except OSError:
+            pass
+    return scripts_dir.parent
+
+
+HIVE_ROOT = resolve_hive_root()
 LEDGER_RELATIVE = Path('.agents') / 'knowledge' / 'LESSONS.md'
 SCOPE_RE = re.compile(r'^[A-Z0-9_]+(?::[A-Z0-9_]+)*$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')

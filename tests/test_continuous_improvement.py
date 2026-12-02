@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import sqlite3
@@ -12,17 +13,22 @@ from pathlib import Path
 
 import pytest
 
-import hive_enforcer
-import hive_order_gates
-import hive_recall
-import hive_sterilization
-import l1_launcher
-import l1_post_verify
+import hive_team_worktree
 import telemetry_db
 from test_poteto_sprint7 import CLEAN, HATCH, launch, launcher, pad, workspace
 
+__all__ = ('launcher', 'workspace')
+
+hive_enforcer = importlib.import_module('hive_enforcer')
+hive_order_gates = importlib.import_module('hive_order_gates')
+hive_recall = importlib.import_module('hive_recall')
+hive_sterilization = importlib.import_module('hive_sterilization')
+l1_launcher = importlib.import_module('l1_launcher')
+l1_post_verify = importlib.import_module('l1_post_verify')
+
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-LIVE_ROOT = SCRIPTS_DIR.parent
+LIVE_SCRIPTS = hive_team_worktree.primary_root(SCRIPTS_DIR)
+LIVE_ROOT = LIVE_SCRIPTS.parent
 SKILL_SCRIPTS_DIR = Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts'
 RETRO = SCRIPTS_DIR / 'hive_retro.py'
 DOCTOR = SCRIPTS_DIR / 'hive_doctor.py'
@@ -170,7 +176,7 @@ def test_sc01_fail_then_pass_distills_execute_task_and_order_diff(tmp_path, work
 def test_sc01_sterilization_allows_read_only_helpers():
     '''SC-01: L0 may run the read-only canonical hive_retro.py and hive_doctor.py from the Hive scripts folder.'''
     for name in ('hive_retro.py', 'hive_doctor.py'):
-        script = str(SCRIPTS_DIR / name)
+        script = str(LIVE_SCRIPTS / name)
         assert hive_sterilization.check_terminal_sterilization('python "' + script + '" --json') is None
         assert hive_sterilization.check_terminal_sterilization('python ' + script + ' --strict') is None
 
@@ -211,6 +217,7 @@ def test_sc01_record_telemetry_loads_canonical_module(monkeypatch, tmp_path):
     monkeypatch.delitem(sys.modules, 'telemetry_db')
     l1_launcher.record_telemetry(str(tmp_path / 'Proj'), 'Task: SSOT demo\n', 'opus', 1.0, 0, 'PASS', [])
     loaded = sys.modules['telemetry_db']
+    assert loaded.__file__ is not None
     assert Path(loaded.__file__).resolve() == (SCRIPTS_DIR / 'telemetry_db.py').resolve()
     assert [row['task_name'] for row in loaded.get_history(db_path=str(db))] == ['SSOT demo']
 
