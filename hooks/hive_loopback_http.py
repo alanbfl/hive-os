@@ -7,6 +7,7 @@ Exempts mutating curl, wget, and PowerShell iwr/irm commands ONLY when:
 3. Every target URL has an explicit http:// or https:// scheme, passes both a strict regex and
    urllib.parse.urlsplit with no userinfo, targets localhost / 127.0.0.1 / ::1, and does not hit
    local daemon control ports (Docker 2375-2377, kubectl proxy 8001).
+   Multi-line curl/wget continuations stay fail-closed (not exempt) by design.
 '''
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ URL_GLOB_IN_RAW_RE = re.compile(
     r'https?://[^\s\'"]*[{}()]|https?://(?!\[::1\])[^\s\'"]*[\[\]]',
     re.IGNORECASE,
 )
-SHELL_EXPANSION_RE = re.compile(r'[\$`]|@[({]')
+SHELL_EXPANSION_RE = re.compile(r'[\$`]|@[({]|[!+]\(|\{[^{}\s]*\.\.[^{}\s]*\}')
 LOOPBACK_HOSTS = frozenset(('localhost', '127.0.0.1', '::1'))
 BLOCKED_LOOPBACK_PORTS = frozenset((2375, 2376, 2377, 8001))
 
