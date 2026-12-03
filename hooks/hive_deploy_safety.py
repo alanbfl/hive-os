@@ -40,6 +40,7 @@ TRANSFER_VAL_FLAGS = frozenset(('-F', '-P', '-i', '-o', '-c', '-l', '-S', '-J', 
 URI_DEST_RE = re.compile(r'^(?:scp|sftp|rsync)://(?:[^@/]+@)?(\[[^\]]+\]|[^/:]+)(?::\d+)?(/.*)?$', re.I)
 REMOTE_DEST_RE = re.compile(r'^(?:[^@:/\\]+@)?(\[[^\]]+\]|[^:/\\]+):(.*)$')
 WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:[\\/]')
+REDIR_RE = re.compile(r'^\d*&?(?:>>?|<<<|<<|<>|<)(?:&)?')
 
 CLASS_C_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('mkfs', re.compile(r'\bmkfs(?:\.\w+)?\b', re.I)),
@@ -265,11 +266,8 @@ def _transfer_lockout_reason(raw_cmdline: str, registry: Dict[str, Any]) -> Opti
                 if toks[i] == '--':
                     pos.extend(toks[i + 1:])
                     break
-                if toks[i] in ('<', '>', '>>', '<<'):
-                    i += 2
-                    continue
-                if toks[i].startswith(('<', '>')):
-                    i += 1
+                if (rm := REDIR_RE.match(toks[i])):
+                    i += 2 if rm.end() == len(toks[i]) else 1
                     continue
                 if toks[i].startswith('-'):
                     i += 2 if toks[i] in TRANSFER_VAL_FLAGS else 1
