@@ -84,6 +84,10 @@ def test_sc01_redaction_scrubs_every_secret_pattern_without_corrupting_prose():
         ('export PROXMOX_TOKEN=tok-very-secret-999', 'tok-very-secret-999'),
         ('my password: TopSecretPassword99!', 'TopSecretPassword99!'),
         ('mi password de root es hunter2', 'hunter2'),
+        ('token: abc123def456', 'abc123def456'),
+        ('TOKEN: hunter2hunter', 'hunter2hunter'),
+        ('api token = s3cr3tv4lu3', 's3cr3tv4lu3'),
+        ('el secreto es hunter2', 'hunter2'),
         ('token is aB9xK2mP7qR4sT8vW1yZ6nC3dF5gH0jL', 'aB9xK2mP7qR4sT8vW1yZ6nC3dF5gH0jL'),
     ]
     for raw, leaked in samples:

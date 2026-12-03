@@ -73,7 +73,7 @@ def make_repo(tmp_path: Path) -> Path:
     subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True, capture_output=True)
     subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-m', 'init'], check=True, capture_output=True)
     hive_team.create_team_branch(str(repo), 'debate')
-    hive_team.start_session(str(repo), 'collaborative', max_rounds=12)
+    hive_team.start_session(str(repo), 'collaborative', max_rounds=20)
     return repo
 
 
@@ -221,8 +221,9 @@ def test_sc03_two_layer_stale_fact_detection_and_jargon_recording(tmp_path):
     assert code == 0 and res['verdict'] == 'AGREE' and 'stale_mentions' not in res
     assert res['jargon_findings']
 
-    # F3: parenthetical retired note and IP address do NOT false-positive; active reuse of ID 107 wins over retired
-    for safe_dep in ('none (107 is retired)', '105 via 192.168.1.107'):
+    # F3 & D2: negated retired notes and IP addresses do NOT false-positive; active reuse of ID 107 wins
+    for safe_dep in ('none (107 is retired)', '105 via 192.168.1.107', 'none - LXC 107 is retired',
+                     'none, 107 retired', 'none; crypto stack was removed'):
         r = FakeRunner(reply_body(verdict='AGREE', depends=safe_dep, body='Clean.'))
         c, out = hive_team.discuss_peer(str(repo), str(brief), runner=r, hive_root=hive, live_root=hive)
         assert c == 0 and out['verdict'] == 'AGREE', safe_dep

@@ -108,6 +108,8 @@ def format_ground_truth(infra: Dict[str, Any]) -> str:
 
 
 def _match_unparsed_retired(ftok: str, r_ids: set, r_names: Dict[str, str]) -> List[str]:
+    if NEGATION_RE.search(ftok):
+        return []
     cleaned = IPV4_RE.sub(' ', ftok)
     found = set()
     for rid in r_ids:

@@ -20,12 +20,12 @@ KNOWN_SECRET_RE = re.compile(
 BEARER_RE = re.compile(r'\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}', re.IGNORECASE)
 URL_AUTH_RE = re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@', re.IGNORECASE)
 COLON_CRED_RE = re.compile(
-    r'\b(\w*(?:password|passwd|secret|api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|'
-    r'refresh[_-]?token|bot[_-]?token|contrase(?:n|\xf1)a|clave)\s*[:=]\s*)([\'"]?)([^\s\'",;]{4,})\2',
+    r'\b(\w*(?:password|passwd|secret|secreto|token|api[_-]?key|contrase(?:n|\xf1)a|clave)\s*[:=]\s*)'
+    r'([\'"]?)([^\s\'",;]{4,})\2',
     re.IGNORECASE,
 )
 ES_CRED_RE = re.compile(
-    r'\b(\w*(?:password|passwd|token|secret|api[_-]?key|contrase(?:n|\xf1)a|clave)'
+    r'\b(\w*(?:password|passwd|token|secret|secreto|api[_-]?key|contrase(?:n|\xf1)a|clave)'
     r'(?:\s+[A-Za-z0-9_-]+){0,3}\s+(?:es|is)\s+)([\'"]?)([^\s\'",;]{4,})\2',
     re.IGNORECASE,
 )
