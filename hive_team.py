@@ -154,10 +154,9 @@ def update_error_breaker(state: dict, report: dict) -> dict:
     return state
 
 def build_peer_prompt(workspace: str, brief: str, branch: Optional[str], diff_stat: str, live_memory: str,
-                      allow_edits: bool, kind: str = 'behavioral') -> str:
+                      allow_edits: bool, kind: str = 'behavioral', extra_blocks: Sequence[str] = ()) -> str:
     notes = [RELAY_NOTE.format(branch=branch), KIND_NOTES[kind]] if allow_edits else [READ_ONLY_NOTE]
-    parts = [PEER_DIRECTIVE] + notes
-    parts += [live_memory] if live_memory else []
+    parts = [PEER_DIRECTIVE] + notes + ([live_memory] if live_memory else []) + [b for b in extra_blocks if b]
     git_lines = ['[GIT STATE]', 'Workspace: %s' % workspace, 'Branch: %s' % (branch or 'not a git repository')]
     if diff_stat.strip():
         git_lines += ['Diff stat:'] + diff_stat.strip().splitlines()[:DIFF_STAT_LINES]
@@ -230,7 +229,10 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
                  live_root: Optional[Path] = None, kind: str = 'behavioral', checkpoint: bool = False,
                  tcr: bool = False, allow_test_deletion: bool = False, order_path: Optional[str] = None,
                  enforce_hunk_citations: Optional[bool] = None, live_guard: Optional[tuple] = None,
-                 projects_dir: Optional[Path] = None, now_epoch: Optional[float] = None) -> Tuple[int, dict]:
+                 projects_dir: Optional[Path] = None, now_epoch: Optional[float] = None,
+                 debate_mode: Optional[str] = None, topic: Optional[str] = None,
+                 conversation_id: Optional[str] = None, transcript_path: Optional[str] = None,
+                 hive_root: Optional[Path] = None) -> Tuple[int, dict]:
     '''Runs one peer debate round; returns (exit code, result summary). An edit round enforces the Test-Count
     Ratchet against HEAD, commits a green round with checkpoint and reverts a failed round only with tcr. With
     order_path the round reviews that order read-only (Bash blocked) and records its canonical order_sha256.'''
@@ -263,11 +265,18 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
             raise TeamError('brief not readable: %s (%s)' % (brief_path, exc)) from exc
         brief, order_review, order_sha = hive_order_hash.prepare_order_review(brief, order_path)
         order_field = {'order_sha256': order_sha} if order_sha else {}
+        hroot = hive_root if hive_root is not None else (live_root if live_root is not None else hive_team_worktree.resolve_hive_root(SCRIPTS_DIR))
+        g_err, new_session, norm_topic, infra, extra_blocks, pack_chars = hive_debate_gate.prepare_debate_context(
+            brief, debate_mode, topic, new_session, state, hroot, now_iso, allow_edits, brief_path,
+            conversation_id, transcript_path, runner is None)
+        if g_err:
+            attempt_verdict = 'BRIEF_INVALID'
+            raise TeamError(g_err)
         diff_stat = git(root, 'diff', '--stat')[1] if branch else ''
         import lessons_manager
         live = lessons_manager.format_live_memory(lessons_manager.normalize_project(root.name), root=live_root)
         live = live if allow_edits else hive_team_audit.filter_cost_lessons(live)
-        prompt = build_peer_prompt(str(root), brief, branch, diff_stat, live, allow_edits, kind)
+        prompt = build_peer_prompt(str(root), brief, branch, diff_stat, live, allow_edits, kind, extra_blocks)
         argv = build_claude_argv(model, str(root), state.get('claude_session_id'), allow_edits, new_session,
                                  hive_order_hash.disallowed_tools(order_review))
         pre_untracked = untracked_files(root) if allow_edits else []
@@ -296,7 +305,8 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
         reply, verdict, entry, early = hive_debate_gate.record_peer_reply(
             root, REPLY_RELATIVE, stdout, state, branch, allow_edits, kind, model, allow_test_deletion,
             order_field, pre_head, enforce, SUMMARY_CHARS, DEBATE_LOG_LIMIT, EXIT_FAIL, parse_reply,
-            extract_verdict, now_iso, working_tree_hash, hive_team_audit.review_citations, save_session)
+            extract_verdict, now_iso, working_tree_hash, hive_team_audit.review_citations, save_session,
+            infra=infra, debate_mode=debate_mode, topic=norm_topic, context_pack_chars=pack_chars)
         attempt_ok, attempt_verdict = True, verdict
         if early is not None:
             return early
@@ -324,7 +334,8 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
                            'session_id': state['claude_session_id'], 'reply_path': str(reply), 'arbiter': arbiter_verdict,
                            'consecutive_same_errors': state['consecutive_same_errors'],
                            'arbiter_findings': arbiter_findings, 'kind': kind, 'model': model, 'checkpoint_commit': commit_sha,
-                           'tcr_reverted': failed_diff is not None, 'failed_diff_path': failed_diff, **review, **order_field}
+                           'tcr_reverted': failed_diff is not None, 'failed_diff_path': failed_diff,
+                           **review, **order_field, **hive_debate_gate.extra_result_fields(entry)}
     finally:
         hive_rate_limit.record_attempt(root, attempt_ok, root / REPLY_RELATIVE if attempt_ok else None, attempt_verdict)
 
@@ -360,6 +371,8 @@ def build_parser() -> argparse.ArgumentParser:
     discuss.add_argument('--kind', choices=CHANGE_KINDS, default='behavioral')
     for flag in ('--allow-edits', '--new-session', '--checkpoint', '--tcr', '--allow-test-deletion'):
         discuss.add_argument(flag, action='store_true')
+    for flag in ('--mode', '--topic', '--conversation', '--transcript'):
+        discuss.add_argument(flag, default=None)
     finish = add_command(sub, 'finish')
     for flag in ('--allow-test-deletion', '--merge'):
         finish.add_argument(flag, action='store_true')
@@ -393,7 +406,8 @@ def run(args: argparse.Namespace) -> Tuple[int, dict]:
         extra = {} if args.order is None else {'order_path': args.order}
         return discuss_peer(args.workspace, args.brief, args.model, args.allow_edits, args.new_session,
                             args.arbiter_files, kind=args.kind, checkpoint=args.checkpoint, tcr=args.tcr,
-                            allow_test_deletion=args.allow_test_deletion, **extra)
+                            allow_test_deletion=args.allow_test_deletion, debate_mode=args.mode, topic=args.topic,
+                            conversation_id=args.conversation, transcript_path=args.transcript, **extra)
     if args.command == 'finish':
         extra = {} if args.override_disagreement is None else {'override_disagreement': args.override_disagreement}
         return finish_team_branch(args.workspace, args.merge, args.base, args.lesson_topic, args.lesson_text,

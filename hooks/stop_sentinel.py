@@ -29,6 +29,10 @@ try:
     from hive_plain_report import plain_spanish_findings
 except Exception:
     plain_spanish_findings = None
+try:
+    from hive_debate_gate import stop_debate_check
+except Exception:
+    stop_debate_check = None
 
 # Only a stop the model chose is inspected. Errors, step limits and unknown reasons always pass.
 VOLUNTARY_STOPS = ("notoolcall", "modelstop")
@@ -38,7 +42,7 @@ FULL_TRANSCRIPT = "transcript_full.jsonl"
 TRUNCATION_REGEX = re.compile(r"<truncated \d+ bytes>")
 DISCUSS_REGEX = re.compile(r"(?:^|[\s'\"\\/])hive_team\.py['\"]?\s+discuss(?=\s|$)(.*)", re.I | re.S)
 COMMAND_BREAK_REGEX = re.compile(r"\r?\n|;|&&|\|\||\|")
-DISCUSS_VALUE_FLAGS = ("--brief", "--order", "--model", "--kind")
+DISCUSS_VALUE_FLAGS = ("--brief", "--order", "--model", "--kind", "--mode", "--topic", "--conversation", "--transcript")
 DISCUSS_LIST_FLAGS = ("--arbiter-files",)
 HELP_FLAGS = frozenset(("-h", "--help"))
 CWD_KEYS = ("Cwd", "cwd", "WorkingDirectory")
@@ -340,7 +344,7 @@ def verbatim_reason(turn, workspaces):
         candidates = explicit
     else:
         candidates = explicit + workspaces
-    seen, path = set(), None
+    seen, path, matched_folder = set(), None, None
     for folder in candidates:
         key = norm_folder(folder)
         if key in seen:
@@ -348,10 +352,13 @@ def verbatim_reason(turn, workspaces):
         seen.add(key)
         candidate = os.path.join(folder, PEER_REPLY_REL)
         if os.path.isfile(candidate) and folder_discuss_succeeded(folder, turn["discuss"]):
-            path = candidate
+            path, matched_folder = candidate, folder
             break
-    if path is None:
+    if path is None or matched_folder is None:
         return None
+    gate_reason, skip_verbatim = stop_debate_check(matched_folder, turn["response"]) if stop_debate_check else (None, False)
+    if gate_reason or skip_verbatim:
+        return gate_reason
     resumen = extract_resumen(read_text(path) or "")
     if resumen is None or len("".join(resumen.split())) < RESUMEN_MIN_CHARS:
         return None
