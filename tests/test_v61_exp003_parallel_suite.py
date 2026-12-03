@@ -70,6 +70,10 @@ def test_sc01_workers_shard_order_plan_determinism_and_nodeid_key(monkeypatch):
     assert hsp.resolve_shard_order({}) is False
     assert hsp.resolve_shard_order({'HIVE_SUITE_SHARD_ORDER': 'normal'}) is False
     assert hsp.resolve_shard_order({'HIVE_SUITE_SHARD_ORDER': 'reverse'}) is True
+    assert hsp.parse_collected_summary('2558 tests collected in 1.90s\n') == 2558
+    assert hsp.parse_collected_summary('2/3 tests collected (1 deselected) in 0.03s\n') == 2
+    assert hsp.parse_collected_summary('collected 4 items\n') == 4
+    assert hsp.parse_collected_summary('no recognizable summary here\n') is None
 
     nodeids = [
         'tests/test_a.py::test_1', 'tests/test_a.py::test_2', 'tests/test_a.py::test_3',
@@ -184,6 +188,16 @@ def test_sc03_conftest_deselection_flaky_and_missing_junit_in_both_modes(tmp_pat
                                        '    items[:] = [i for i in items if i.name != "test_drop"]\n'})
     res = hive_suite.run_suite(str(repo), 'main')
     assert res['verdict'] == 'FAIL' and codes(res['findings']) == {'TEST_NOT_EXECUTED'}
+    if workers == '2':
+        assert codes(res['warnings']) == {'PARALLEL_FALLBACK'}
+        commit(repo, {'tests/conftest.py': (
+            'def pytest_collection_modifyitems(config, items):\n'
+            '    drop = [i for i in items if i.name == "test_drop"]\n'
+            '    items[:] = [i for i in items if i.name != "test_drop"]\n'
+            '    config.hook.pytest_deselected(items=drop)\n')})
+        par_res = hive_suite.run_suite(str(repo), 'main')
+        assert par_res['verdict'] == 'FAIL' and codes(par_res['findings']) == {'TEST_NOT_EXECUTED'}
+        assert 'PARALLEL_FALLBACK' not in codes(par_res['warnings'])
 
     flag = tmp_path / ('flaky-' + workers + '.flag')
     flaky_repo = build_repo(tmp_path, {
@@ -392,10 +406,30 @@ def test_sc07_shared_deadline_and_coalesced_retry_bound_hung_shards(tmp_path, mo
 
 
 def test_sc08_flag_prefix_and_root_escape_paths_rejected(tmp_path, monkeypatch):
-    '''SC-08 (R4): collected paths starting with - or escaping workspace root fail closed and never reach pytest.'''
-    (tmp_path / '-bad.py').write_text('def test_x():\n    pass\n', encoding='ascii')
-    nodes, err = hsp.parse_collected_nodeids('-bad.py::test_x\n1 test collected in 0.01s\n', str(tmp_path))
+    '''SC-08 (R4): flag-prefixed, absolute, parent-traversal and symlink-escape paths fail closed.'''
+    root = tmp_path / 'ws'
+    (root / 'tests').mkdir(parents=True)
+    (root / '-bad.py').write_text('def test_x():\n    pass\n', encoding='ascii')
+    (root / 'tests' / 'test_link.py').write_text('def test_x():\n    pass\n', encoding='ascii')
+    outside = (tmp_path / 'outside.py').resolve()
+    outside.write_text('def test_x():\n    pass\n', encoding='ascii')
+
+    nodes, err = hsp.parse_collected_nodeids('-bad.py::test_x\n1 test collected in 0.01s\n', str(root))
     assert nodes is None and err and 'flag prefix' in err
+    for bad_line in (str(outside) + '::test_x\n', '../outside.py::test_x\n'):
+        b_nodes, b_err = hsp.parse_collected_nodeids(bad_line, str(root))
+        assert b_nodes is None and b_err and 'escapes workspace root' in b_err
+
+    real_resolve = Path.resolve
+
+    def fake_resolve(self, strict=False):
+        return outside if self.name == 'test_link.py' else real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, 'resolve', fake_resolve)
+    s_nodes, s_err = hsp.parse_collected_nodeids('tests/test_link.py::test_x\n', str(root))
+    assert s_nodes is None and s_err and 'escapes workspace root' in s_err
+    monkeypatch.undo()
+
     with pytest.raises(ValueError, match='unsafe test path'):
         hsp.plan_shards(['-bad.py::test_x', 'tests/test_ok.py::test_ok'], workers=2)
     with pytest.raises(ValueError, match='unsafe test path'):
@@ -407,7 +441,7 @@ def test_sc08_flag_prefix_and_root_escape_paths_rejected(tmp_path, monkeypatch):
                         lambda *a, **k: (['-bad.py::test_x', 'tests/test_ok.py::test_ok'], None, None))
     res = {'findings': [], 'warnings': []}
     hsp.run_parallel_pytest(
-        item, str(tmp_path), {}, (), res, workers=2, reverse=False,
+        item, str(root), {}, (), res, workers=2, reverse=False,
         execute=lambda *a: invoked.append(a) or {'code': 0, 'tail': '', 'cases': []},
         judge=hive_suite.judge, line_fn=hive_suite.line, resolve_executable=lambda *a: 'py',
         nodeid_key=hive_suite.nodeid_key)
