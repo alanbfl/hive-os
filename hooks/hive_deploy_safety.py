@@ -221,9 +221,13 @@ def _is_sensitive_remote_path(path: str) -> bool:
     raw = path.strip().replace('\\', '/')
     if not raw or raw in ('.', '~', '~/'):
         return True
+    raw_parts = [p for p in raw.split('/') if p]
+    if '..' in raw_parts:
+        return True
+    if not raw.startswith('/'):
+        raw = '/root/' + (raw[2:] if raw.startswith('~/') else raw)
     norm = posixpath.normpath(raw).lower()
-    if norm in ('/', '/etc', '/root', '.ssh', '~/.ssh') or any(
-            norm == p or norm.startswith(p + '/') for p in ('/etc/network', '/etc/ssh', '/etc/pve', '/root/.ssh')):
+    if norm in ('/', '/root') or any(norm == p or norm.startswith(p + '/') for p in ('/etc', '/boot', '/root/.ssh')):
         return True
     parts = [p for p in norm.split('/') if p]
     return '.ssh' in parts or (bool(parts) and parts[-1] in ('authorized_keys', 'sshd_config'))
@@ -246,15 +250,19 @@ def _transfer_lockout_reason(raw_cmdline: str, registry: Dict[str, Any]) -> Opti
                 if os.path.basename(s.split()[0]).lower().removesuffix('.exe') in TRANSFER_BINS:
                     return 'Class E (host/edge lockout risk: net-ssh-config-transfer)'
                 continue
-            if not toks or os.path.basename(toks[0]).lower().removesuffix('.exe') not in TRANSFER_BINS:
+            head = os.path.basename(toks[0]).lower().removesuffix('.exe') if toks else ''
+            if head not in TRANSFER_BINS:
                 continue
             pos: List[str] = []
+            has_sftp_batch = False
             i = 1
             while i < len(toks):
                 if toks[i] == '--':
                     pos.extend(toks[i + 1:])
                     break
                 if toks[i].startswith('-'):
+                    if head == 'sftp' and (toks[i] == '-b' or toks[i].startswith('-b')):
+                        has_sftp_batch = True
                     i += 2 if toks[i] in TRANSFER_VAL_FLAGS else 1
                     continue
                 pos.append(toks[i])
@@ -262,6 +270,10 @@ def _transfer_lockout_reason(raw_cmdline: str, registry: Dict[str, Any]) -> Opti
             if not pos:
                 continue
             remote = _parse_remote_dest(pos[-1])
+            if head == 'sftp' and (has_sftp_batch or (remote is None and len(pos) == 1)):
+                sftp_host = remote[0] if remote else pos[-1].rsplit('@', 1)[-1].strip('[]').lower()
+                if sftp_host and not _is_non_edge_active_ip(sftp_host, registry):
+                    return 'Class E (host/edge lockout risk: opaque-sftp-session)'
             host, rpath = remote if remote is not None else ((local_host, pos[-1]) if local_host else (None, ''))
             if host and not _is_non_edge_active_ip(host, registry) and _is_sensitive_remote_path(rpath):
                 return 'Class E (host/edge lockout risk: net-ssh-config-transfer)'
