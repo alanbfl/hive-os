@@ -12,6 +12,7 @@ import pytest
 import hive_doctor
 import hive_recall
 import knowledge_linter
+import lessons_manager
 import stop_sentinel
 import telemetry_db
 
@@ -176,7 +177,9 @@ def test_sc01_directives_constitutions_and_live_memory():
     assert hive_doctor.check_constitution_parity(str(HOME)) == []
     assert knowledge_linter.check_prompt_hygiene(str(CLAUDE)) == []
     raw = LIVE_MEMORY.read_bytes()
-    assert len(raw) < 2048 and raw.decode('ascii') and b'\r' not in raw
+    assert raw.decode('ascii') and b'\r' not in raw
+    rendered = lessons_manager.format_live_memory(root=Path(hive_recall.HIVE_ROOT_DIR))
+    assert 0 < len(rendered.encode('ascii')) <= lessons_manager.MAX_LIVE_BYTES
     assert b'[GLOBAL|peer-design-first|ALAN]' in raw and b'hive_team.py discuss' in raw and b'diagnos' in raw
 
 

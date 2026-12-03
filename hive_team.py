@@ -381,6 +381,10 @@ def build_parser() -> argparse.ArgumentParser:
     tree = add_command(sub, 'worktree')
     tree.add_argument('slug')
     tree.add_argument('--worktrees-root', default=None)
+    prune = add_command(sub, 'prune-worktrees')
+    prune.add_argument('--base', default=None)
+    prune.add_argument('--worktrees-root', default=None)
+    prune.add_argument('--dry-run', action='store_true')
     audit = add_command(sub, 'audit')
     audit.add_argument('--verdict', required=True, choices=hive_team_audit.AUDIT_VERDICTS)
     audit.add_argument('--checked-files', nargs='+', required=True)
@@ -399,6 +403,9 @@ def run(args: argparse.Namespace) -> Tuple[int, dict]:
         return EXIT_OK, create_team_branch(args.workspace, args.slug)
     if args.command == 'worktree':
         return EXIT_OK, hive_team_worktree.create_worktree(args.workspace, args.slug, args.worktrees_root)
+    if args.command == 'prune-worktrees':
+        return EXIT_OK, hive_team_worktree.prune_merged_worktrees(
+            args.workspace, args.worktrees_root, args.base, args.dry_run)
     if args.command == 'audit':
         return hive_team_audit.record_audit(args.workspace, args.verdict, args.checked_files, args.note, args.base)
     if args.command == 'discuss':

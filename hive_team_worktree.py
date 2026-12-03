@@ -3,23 +3,29 @@ checkout resolution, base cleanliness, cumulative base-to-HEAD diff inspection (
 line ranges, security or verifier touches) and the fast-forward-only merge. Stdlib only.'''
 from __future__ import annotations
 
-import os
+import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hive_paths import resolve_hive_root
-from hive_team_git import (CODE_EXTS, TEAM_PREFIX, TeamError, current_branch, git, git_z, require_workspace,
-                           untracked_files, working_tree_changes)
+from hive_team_git import (CODE_EXTS, SCRATCH_PREFIX, TEAM_PREFIX, TeamError, current_branch, git, git_z,
+                           require_workspace, untracked_files, working_tree_changes)
 
 __all__ = ('resolve_hive_root',)
 
-DEFAULT_WORKTREES = Path(os.environ.get('HIVE_ROOT', r'C:\The_Hive')) / '.worktrees'
+
+def default_worktrees_root() -> Path:
+    return resolve_hive_root(Path(__file__).resolve().parent) / '.worktrees'
+
+
+DEFAULT_WORKTREES = default_worktrees_root()
 HIVE_SECURITY_FILES = frozenset((
     'hive_arbiter.py', 'hive_paths.py', 'hive_test_ratchet.py', 'hive_test_integrity.py', 'hive_suite.py',
     'ui_quality_gate.py', 'error_sanitizer.py',
     'hive_enforcer.py', 'hive_git_guard.py', 'hive_sterilization.py', 'hive_peer_mode.py', 'hive_worktree_guard.py',
-    'hive_deploy_verbs.py', 'hive_loopback_http.py',
+    'hive_deploy_verbs.py', 'hive_loopback_http.py', 'hive_plain_report.py',
     'hive_shell_lex.py', 'hive_shell_text.py', 'hive_ssh_probe.py', 'hive_deploy_gate.py',
     'hive_common.py', 'hive_project.py', 'hive_governance.py', 'hive_order_gates.py', 'hive_os_reconciler.py',
     'hive_team.py', 'hive_team_git.py', 'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_audit.py',
@@ -80,7 +86,7 @@ def create_worktree(workspace: str, slug: str, worktrees_root: Optional[str] = N
         raise TeamError('worktree refused: dirty base %s: %s' % (primary, ', '.join(dirty[:10])))
     name = clean_slug(slug)
     branch, base = TEAM_PREFIX + name, current_branch(primary)
-    target = Path(worktrees_root) if worktrees_root else DEFAULT_WORKTREES
+    target = Path(worktrees_root) if worktrees_root else default_worktrees_root()
     target = (target / ('%s-%s' % (primary.name, name))).resolve()
     if target.exists() or git(primary, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + branch)[0] == 0:
         raise TeamError('worktree refused: %s or branch %s already exists' % (target, branch))
@@ -189,3 +195,142 @@ def merge_ff_only(root: Path, branch: str, base: str) -> Tuple[bool, str, str]:
     if code != 0:
         return False, 'MERGE_FAILED', detail_of(out)
     return True, 'MERGED', ''
+
+
+def _parse_worktree_porcelain(raw: str) -> List[Dict[str, Any]]:
+    entries: List[Dict[str, Any]] = []
+    current: Dict[str, Any] = {}
+    for line in (raw or '').splitlines() + ['']:
+        if not line.strip():
+            if current.get('path'):
+                entries.append(current)
+            current = {}
+        elif line.startswith('worktree '):
+            current['path'] = line[9:].strip()
+        elif line.startswith('branch '):
+            ref = line[7:].strip()
+            current['branch'] = ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+        elif line == 'locked' or line.startswith('locked '):
+            current['locked'] = True
+        elif line == 'detached':
+            current['detached'] = True
+    return entries
+
+
+def _under_root_no_symlink(candidate: Path, allowed_root: Path) -> bool:
+    try:
+        resolved_root = allowed_root.resolve()
+        candidate.resolve().relative_to(resolved_root)
+        cur = candidate
+        while True:
+            if cur.is_symlink():
+                return False
+            if cur.resolve() == resolved_root:
+                return True
+            if cur.parent == cur:
+                return False
+            cur = cur.parent
+    except (OSError, ValueError):
+        return False
+
+
+def _session_blocks_prune(wt_path: Path) -> Optional[str]:
+    session_file = wt_path / '.scratchpad' / 'team_session.json'
+    if not session_file.is_file():
+        return None
+    try:
+        data = json.loads(session_file.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 'SESSION_UNREADABLE'
+    if isinstance(data, dict) and data.get('status') in ('ACTIVE', 'EDITING'):
+        return 'ACTIVE_SESSION'
+    return None
+
+
+def _has_dirty_outside_scratchpad(wt_path: Path) -> Optional[str]:
+    code, out = git(wt_path, 'status', '--porcelain', '--untracked-files=all')
+    if code != 0:
+        return 'STATUS_FAILED'
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        rel = line[3:].strip().strip('"').replace('\\', '/')
+        if ' -> ' in rel:
+            rel = rel.split(' -> ', 1)[1].strip('"')
+        if rel and not rel.startswith(SCRATCH_PREFIX) and rel != '.scratchpad':
+            return 'DIRTY_WORKTREE'
+    return None
+
+
+def _archive_scratchpad(wt_path: Path, primary: Path) -> Optional[str]:
+    src = wt_path / '.scratchpad'
+    if not src.is_dir():
+        return None
+    has_files = any(src.rglob('*'))
+    dest: Optional[Path] = None
+    if has_files:
+        dest = primary / '.scratchpad' / 'worktree_archive' / wt_path.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dest, dirs_exist_ok=True)
+    shutil.rmtree(src)
+    return str(dest) if dest is not None else None
+
+
+def prune_merged_worktrees(workspace: str, worktrees_root: Optional[str] = None, base: Optional[str] = None,
+                           dry_run: bool = False) -> Dict[str, Any]:
+    '''Safely removes clean, verified-merged team/* linked worktrees inside HIVE_ROOT/.worktrees without --force.'''
+    primary = primary_root(require_workspace(workspace))
+    base_ref = base or current_branch(primary) or 'main'
+    if git(primary, 'rev-parse', '--verify', '--quiet', base_ref)[0] != 0:
+        raise TeamError('base ref not found for prune: %s' % base_ref)
+    allowed_root = (Path(worktrees_root) if worktrees_root else default_worktrees_root()).resolve()
+    code, raw = git(primary, 'worktree', 'list', '--porcelain')
+    if code != 0:
+        raise TeamError('git worktree list failed: %s' % detail_of(raw), 1)
+    removed: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = []
+    archived: List[str] = []
+    for entry in _parse_worktree_porcelain(raw):
+        wt_path = Path(entry['path'])
+        branch = str(entry.get('branch') or '')
+        if wt_path.exists() and wt_path.resolve() == primary.resolve():
+            continue
+        if not wt_path.exists():
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': 'MISSING_PATH'})
+            continue
+        if not _under_root_no_symlink(wt_path, allowed_root):
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': 'OUTSIDE_WORKTREES_ROOT'})
+            continue
+        if entry.get('locked'):
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': 'LOCKED'})
+            continue
+        if entry.get('detached') or not branch.startswith(TEAM_PREFIX):
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': 'NOT_TEAM_BRANCH'})
+            continue
+        session_block = _session_blocks_prune(wt_path)
+        if session_block:
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': session_block})
+            continue
+        dirty_block = _has_dirty_outside_scratchpad(wt_path)
+        if dirty_block:
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': dirty_block})
+            continue
+        if git(primary, 'merge-base', '--is-ancestor', branch, base_ref)[0] != 0:
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': 'UNMERGED_OR_SQUASHED'})
+            continue
+        if dry_run:
+            removed.append({'path': str(wt_path), 'branch': branch})
+            continue
+        saved = _archive_scratchpad(wt_path, primary)
+        if saved:
+            archived.append(saved)
+        rm_code, rm_out = git(primary, 'worktree', 'remove', str(wt_path))
+        if rm_code != 0:
+            skipped.append({'path': str(wt_path), 'branch': branch, 'reason': 'REMOVE_FAILED: ' + detail_of(rm_out)})
+            continue
+        br_code, br_out = git(primary, 'branch', '-d', branch)
+        note = '' if br_code == 0 else ('branch_delete_skipped: ' + detail_of(br_out))
+        removed.append({'path': str(wt_path), 'branch': branch, 'note': note} if note else {'path': str(wt_path), 'branch': branch})
+    verdict = 'DRY_RUN' if dry_run else ('PRUNED' if removed else 'NO_OP')
+    return {'verdict': verdict, 'base_branch': base_ref, 'dry_run': dry_run,
+            'removed': removed, 'skipped': skipped, 'archived': archived}

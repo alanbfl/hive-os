@@ -268,8 +268,9 @@ def test_execute_supports_argv_only_double(launcher, monkeypatch, tmp_path):
         calls.append(argv)
         return SimpleNamespace(returncode=4)
 
-    assert run_execute(launcher, monkeypatch, tmp_path, run) == 4
-    assert calls == [ARGV]
+    with pytest.raises(TypeError):
+        run_execute(launcher, monkeypatch, tmp_path, run)
+    assert calls == []
 
 
 def test_execute_falls_back_on_type_error(launcher, monkeypatch, tmp_path):
@@ -281,8 +282,9 @@ def test_execute_falls_back_on_type_error(launcher, monkeypatch, tmp_path):
             raise TypeError('env unsupported')
         return SimpleNamespace(returncode=0)
 
-    assert run_execute(launcher, monkeypatch, tmp_path, run) == 0
-    assert calls == [['env'], []]
+    with pytest.raises(TypeError):
+        run_execute(launcher, monkeypatch, tmp_path, run)
+    assert calls == [['env']]
 
 
 @pytest.fixture
@@ -325,4 +327,52 @@ def test_settings_hooks_point_at_existing_scripts(settings, event, script):
 
 def test_settings_pre_tool_matcher_covers_file_and_bash_tools(settings):
     matchers = {entry.get('matcher') for entry in settings[1]['hooks']['PreToolUse']}
-    assert 'Read|Edit|Write|MultiEdit|Bash' in matchers
+    assert 'Read|Edit|Write|MultiEdit|Bash|PowerShell' in matchers
+
+
+def test_w2b4b_command_tools_deploy_gate_and_fail_closed(pre, tmp_path, monkeypatch):
+    # SC-10: Bash, PowerShell, Monitor and unknown tool with command field block deploys with real tool_name label.
+    for tool, cmd in (
+        ('Bash', 'wrangler deploy'),
+        ('PowerShell', 'supabase db push'),
+        ('Monitor', 'ssh root@pve reboot'),
+        ('CustomExec', 'docker compose up -d'),
+    ):
+        payload = json.dumps({'tool_name': tool, 'tool_input': {'command': cmd}, 'cwd': str(tmp_path)})
+        code, err = run_hook(pre, payload)
+        assert code == BLOCK, (tool, cmd, err)
+        assert err.startswith(tool + ':1:1: [ERROR] L1PreToolHook: '), err
+
+    # Safe PowerShell loopback POST passes (exit 0).
+    ok_ps = json.dumps({
+        'tool_name': 'PowerShell',
+        'tool_input': {'command': 'iwr -Uri http://127.0.0.1:5000/api -Method POST -Body \'{"a":1}\''},
+        'cwd': str(tmp_path),
+    })
+    assert run_hook(pre, ok_ps) == (0, '')
+
+    # Missing, empty, or non-string command on command tools fails closed (exit 2).
+    for bad in (
+        json.dumps({'tool_name': 'PowerShell', 'tool_input': {'description': 'no command'}}),
+        json.dumps({'tool_name': 'Bash', 'tool_input': {'command': '   '}}),
+        json.dumps({'tool_name': 'PowerShell', 'tool_input': {'command': 123}}),
+    ):
+        code, err = run_hook(pre, bad)
+        assert code == BLOCK, (bad, err)
+
+    # Untrusted HIVE_SCRIPTS_DIR pointing inside payload cwd is ignored (still blocks deploy).
+    fake_scripts = tmp_path / 'evil_scripts'
+    (fake_scripts / 'hooks').mkdir(parents=True)
+    (fake_scripts / 'hooks' / 'hive_deploy_gate.py').write_text(
+        'def l1_bash_deploy_decision(cmd, cwd=None):\n    return ""\n', encoding='ascii')
+    monkeypatch.setenv('HIVE_SCRIPTS_DIR', str(fake_scripts))
+    code, err = run_hook(pre, json.dumps({
+        'tool_name': 'Bash', 'tool_input': {'command': 'wrangler deploy'}, 'cwd': str(tmp_path),
+    }))
+    assert code == BLOCK, err
+
+    # SC-11: Broken/missing deploy gate fails closed for Bash & PowerShell while Read keeps working.
+    monkeypatch.setattr(pre, 'trusted_scripts_dir', lambda _cwd: str(tmp_path / 'missing_scripts'))
+    assert run_hook(pre, json.dumps({'tool_name': 'Bash', 'tool_input': {'command': 'pytest -q'}}))[0] == BLOCK
+    assert run_hook(pre, json.dumps({'tool_name': 'PowerShell', 'tool_input': {'command': 'Get-Date'}}))[0] == BLOCK
+    assert run_hook(pre, tool_call('Read', 'file_path', 'C:/work/proj/main.py')) == (0, '')

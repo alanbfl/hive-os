@@ -25,6 +25,11 @@ except Exception:
     print(json.dumps({"decision": "allow"}))
     raise SystemExit(0) from None
 
+try:
+    from hive_plain_report import plain_spanish_findings
+except Exception:
+    plain_spanish_findings = None
+
 # Only a stop the model chose is inspected. Errors, step limits and unknown reasons always pass.
 VOLUNTARY_STOPS = ("notoolcall", "modelstop")
 USER_INPUT = "USER_INPUT"
@@ -55,7 +60,7 @@ PLAN_TERMS_REGEX = re.compile(r"\b(?:plan|diagnost|causa raiz|root cause|remedi|
                               r"propuesta|proposal|migraci|migrat|opcion|option)")
 PEER_DEBATE_MISSED = "PEER_DEBATE_MISSED"
 MISSED_FILE_REL = os.path.join(".scratchpad", "peer_debate_missed.json")
-HIVE_SCRIPTS_DEFAULT = os.path.join("C:" + os.sep, "The_Hive", "scripts")
+HIVE_SCRIPTS_DEFAULT = os.path.dirname(BRICK_DIR)
 
 
 def allow():
@@ -351,6 +356,10 @@ def verbatim_reason(turn, workspaces):
     if resumen is None or len("".join(resumen.split())) < RESUMEN_MIN_CHARS:
         return None
     if normalize(resumen) in normalize(turn["response"]):
+        if plain_spanish_findings is not None:
+            jargon = plain_spanish_findings(resumen)
+            if jargon:
+                warn("PLAIN_REPORT_JARGON in Resumen para Alan: " + "; ".join(jargon[:4]))
         return None
     return ("STOP SENTINEL [VERBATIM PEER VOICE]: hive_team.py discuss ran in this turn, but the final response omits "
             "Claude's 'Resumen para Alan' from " + path + ". Do not end the turn: present that section verbatim, "

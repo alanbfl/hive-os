@@ -29,9 +29,11 @@ You have the full right to disagree. Judge the brief on first principles and end
 VERDICT: CHALLENGE (the plan is wrong; state the concrete defect and the better path),
 VERDICT: REVISE (the plan is sound but needs the listed changes), or
 VERDICT: AGREE (the plan is correct as written).
-Run the Hive Arbiter yourself: python C:\The_Hive\scripts\hive_arbiter.py <workspace> --files <paths> --json
+Run the Hive Arbiter yourself: python <scripts_dir>/hive_arbiter.py <workspace> --files <paths> --json
 (Level 1-4 checks: AST, ruff, pyright, tsc, pytest).
-Close with a brief plain-Spanish summary for Alan under the heading "Resumen para Alan".'''
+Close with a brief everyday-Spanish summary for Alan under the heading "Resumen para Alan"
+(max ~90 words, strictly 3 plain points: Antes -> Ahora with numbers, what failed if anything,
+and what Alan needs to decide; zero file paths, backticks, snake_case identifiers, file extensions, or code jargon).'''
 READ_ONLY_NOTE = 'MODE: read-only debate. Do not edit files; argue, review and propose.'
 RELAY_NOTE = 'MODE: relay edit on branch {branch}. Edit only inside the workspace; the Hive Arbiter judges the result.'
 KIND_NOTES = {'structural': 'ROUND KIND: structural. Tidy First: structural cleanup only, zero behavior change; '

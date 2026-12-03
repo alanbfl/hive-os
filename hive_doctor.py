@@ -135,6 +135,36 @@ def script_path(command: str) -> Optional[str]:
     return scripts[-1] if scripts else None
 
 
+def check_pre_tool_matcher(data: dict, text: str, path: str) -> List[str]:
+    """Require the l1_pre_tool_hook.py PreToolUse matcher to cover Bash and (on Windows) PowerShell."""
+    hooks = data.get('hooks')
+    entries = hooks.get('PreToolUse') if isinstance(hooks, dict) else None
+    required = ('Bash', 'PowerShell') if os.name == 'nt' else ('Bash',)
+    covered = set()
+    found_entry = False
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        inner = entry.get('hooks')
+        cmds = [cmd for h in (inner if isinstance(inner, list) else [])
+                if isinstance(h, dict) and isinstance(cmd := h.get('command'), str)]
+        if not any((script_path(c) or '').endswith('l1_pre_tool_hook.py') for c in cmds):
+            continue
+        found_entry = True
+        matcher = entry.get('matcher')
+        if not isinstance(matcher, str) or not matcher.strip() or matcher.strip() in ('*', '.*'):
+            return []
+        covered.update(part.strip() for part in matcher.split('|') if part.strip())
+    if not found_entry:
+        return []
+    missing = [tool for tool in required if tool not in covered]
+    if not missing:
+        return []
+    return [diag(path, 'MISSING_HOOK_MATCHER',
+                 'PreToolUse matcher for l1_pre_tool_hook.py missing: ' + ', '.join(missing),
+                 line_of(text, 'l1_pre_tool_hook.py'))]
+
+
 def check_hooks(data: dict, text: str, path: str) -> List[str]:
     """Verify PreToolUse and Stop register the L1 hooks with script paths that exist on disk."""
     findings = []
@@ -145,7 +175,7 @@ def check_hooks(data: dict, text: str, path: str) -> List[str]:
             findings.append(diag(path, 'MISSING_HOOK', '%s does not register %s' % (event, script)))
         findings += [diag(path, 'DEAD_HOOK_PATH', '%s hook path does not exist: %s' % (event, item),
                           line_of(text, script)) for item in matches if not os.path.isfile(item)]
-    return findings
+    return findings + check_pre_tool_matcher(data, text, path)
 
 
 def check_harness(home_dir: str) -> List[str]:

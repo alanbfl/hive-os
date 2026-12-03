@@ -41,7 +41,7 @@ def settings_doc(hooks_dir: Path) -> dict:
         return [{'hooks': [{'type': 'command', 'command': 'python ' + (hooks_dir / script).as_posix()}]}]
     return {'effortLevel': 'high', 'modelSettings': {'claude-opus-5-5': {'effortLevel': 'high'}},
             'permissions': {'deny': list(hive_doctor.CRITICAL_DENY_RULES)},
-            'hooks': {'PreToolUse': [dict(entry('l1_pre_tool_hook.py')[0], matcher='Read|Edit|Write|Bash')],
+            'hooks': {'PreToolUse': [dict(entry('l1_pre_tool_hook.py')[0], matcher='Read|Edit|Write|MultiEdit|Bash|PowerShell')],
                       'Stop': entry('l1_stop_hook.py')}}
 
 
