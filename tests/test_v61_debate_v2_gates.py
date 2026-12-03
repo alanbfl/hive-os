@@ -240,6 +240,16 @@ def test_sc03_two_layer_stale_fact_detection_and_jargon_recording(tmp_path):
     c_ms, out_ms = hive_team.discuss_peer(str(repo), str(brief), runner=no_dep, hive_root=hive, live_root=hive)
     assert c_ms == 0 and out_ms.get('depends_on_missing') is True
 
+    # R1: all 6 common formatting variants citing retired node 107 MUST hard-fail
+    parsed = gate.parse_infrastructure(hive)
+    for variant in ('DEPENDS ON: 107.', '**DEPENDS ON:** 107', 'DEPENDS ON: `107`',
+                    'DEPENDS ON: LXC107', 'DEPENDS ON: 105 and 107', 'DEPENDS ON: 105 y 107',
+                    'DEPENDS ON: crypto bot'):
+        res_v = gate.check_stale_facts(variant + '\nVERDICT: AGREE\n', parsed)
+        assert res_v['stale_ids'] == ['107'], f'{variant} -> {res_v}'
+    unp = gate.check_stale_facts('DEPENDS ON: 105 via 192.168.1.107\nVERDICT: AGREE\n', parsed)
+    assert unp['stale_ids'] == [] and unp['depends_on_unparsed'] == ['105 via 192.168.1.107']
+
 
 def test_sc04_stop_sentinel_stale_hold_skips_verbatim_and_respects_execution_num(tmp_path):
     repo, hive = make_repo(tmp_path), make_hive(tmp_path)
@@ -291,8 +301,8 @@ def test_sc04_stop_sentinel_joins_closure_and_verbatim_reasons_when_both_missing
 
 
 def test_sc04_security_membership_line_ceilings_ascii_lf():
-    assert 'hive_debate_gate.py' in worktree.HIVE_SECURITY_FILES
-    for rel, ceiling in (('hive_team.py', 435), ('hooks/stop_sentinel.py', 500),
+    assert {'hive_debate_gate.py', 'hive_infra_truth.py'} <= worktree.HIVE_SECURITY_FILES
+    for rel, ceiling in (('hive_team.py', 435), ('hooks/stop_sentinel.py', 500), ('hooks/hive_infra_truth.py', 250),
                          ('hooks/hive_debate_gate.py', 250), ('hive_team_audit.py', 260)):
         raw = (SCRIPTS / rel).read_bytes()
         raw.decode('ascii')

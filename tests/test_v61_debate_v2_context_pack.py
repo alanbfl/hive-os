@@ -83,6 +83,7 @@ def test_sc01_redaction_scrubs_every_secret_pattern_without_corrupting_prose():
         ('SUPABASE_SERVICE_KEY=sbp_secret_value_abc123', 'sbp_secret_value_abc123'),
         ('export PROXMOX_TOKEN=tok-very-secret-999', 'tok-very-secret-999'),
         ('my password: TopSecretPassword99!', 'TopSecretPassword99!'),
+        ('mi password de root es hunter2', 'hunter2'),
         ('token is aB9xK2mP7qR4sT8vW1yZ6nC3dF5gH0jL', 'aB9xK2mP7qR4sT8vW1yZ6nC3dF5gH0jL'),
     ]
     for raw, leaked in samples:
@@ -91,7 +92,8 @@ def test_sc01_redaction_scrubs_every_secret_pattern_without_corrupting_prose():
         assert 'REDACTED' in scrubbed, raw
 
     safe = ('Hola Alan, revisa C:\\The_Hive\\scripts\\hive_team.py en https://github.com/org/repo '
-            'chat ba1b5c6b-ffe8-4d40-b01c-1ae129940993\nPORT=3000\nDEBUG=true\n')
+            'chat ba1b5c6b-ffe8-4d40-b01c-1ae129940993\nPORT=3000\nDEBUG=true\n'
+            'La clave es usar transacciones atomicas.\nset input_token: 4096\n')
     assert cpack.redact_secrets(safe) == safe
 
 
@@ -227,8 +229,9 @@ def test_sc04_hive_recall_emits_conversation_hint_and_preserves_suffix_and_ceili
     without_id = hive_recall.process_pre_invocation({'workspacePaths': [str(ws)]})['injectSteps'][0]['ephemeralMessage']
     assert '--conversation ' not in without_id and without_id.endswith(suffix)
 
-    assert 'hive_context_pack.py' in worktree.HIVE_SECURITY_FILES
+    assert {'hive_context_pack.py', 'hive_infra_truth.py', 'hive_redact.py'} <= worktree.HIVE_SECURITY_FILES
     for rel, ceiling in (('hooks/hive_context_pack.py', 250), ('hooks/hive_debate_gate.py', 250),
+                         ('hooks/hive_infra_truth.py', 250), ('hooks/hive_redact.py', 250),
                          ('hooks/hive_recall.py', 500), ('hive_team.py', 435), ('hooks/stop_sentinel.py', 500)):
         raw = (SCRIPTS / rel).read_bytes()
         raw.decode('ascii')
