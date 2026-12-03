@@ -195,6 +195,10 @@ def test_sc01_clean_merge_probes_and_reversible_deploys_run_without_popups(tmp_p
     ('ssh -F none root@192.168.42.9 "systemctl kill sshd"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "pkill sshd"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "service ssh stop"', 'Class E'),
+    ('scp ./interfaces root@192.168.42.9:/etc/network/interfaces', 'Class E'),
+    ('pscp ./k root@192.168.42.9:/root/.ssh/authorized_keys', 'Class E'),
+    ('rsync ./c root@192.168.42.9:/etc/ssh/sshd_config', 'Class E'),
+    ('sftp root@192.168.42.9:/etc/pve/lxc/105.conf', 'Class E'),
 ])
 def test_sc02_and_sc03_irreversible_stop_list_classes_a_to_e(tmp_path, cmd, expected_class):
     '''SC-03: every Class A-E irreversible command triggers force_ask even when Opus approved in deploy_plan.md.'''
@@ -255,6 +259,9 @@ def test_sc03_auto_snapshot_ledger_scp_dir_dep_and_red_line_merge_gate(tmp_path,
     assert still_blocked is not None and still_blocked['decision'] == 'force_ask'
     stale_blocked = hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=old_snap)
     assert stale_blocked is not None and stale_blocked['decision'] == 'force_ask' and 'stale' in stale_blocked['reason']
+    # N2: missing approval timestamp fails closed rather than skipping snapshot freshness verification.
+    no_ts_ok, no_ts_msg = hive_deploy_safety.verify_live_snapshot(pre, min_epoch=None, snapshot_probe=fresh_snap)
+    assert no_ts_ok is False and 'approval timestamp' in no_ts_msg
     # Fresh live snapshot with snaptime >= approval passes autonomously with 0 popups!
     assert hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=fresh_snap) is None
     assert hive_deploy_gate.deploy_command_decision(

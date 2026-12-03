@@ -62,6 +62,9 @@ CLASS_E_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('net-ssh-config-write', re.compile(
         r'(?:>|>>|\b(?:tee|sed\s+-i|mv|cp|rm|truncate)\b)[^\n]*'
         r'(?:/etc/network/interfaces|authorized_keys|sshd_config|/etc/pve/(?:lxc|qemu-server)/\d+\.conf)', re.I)),
+    ('net-ssh-config-transfer', re.compile(
+        r'\b(?:scp|pscp|rsync|sftp)\b[^\n]*:(?:/etc/network/interfaces\b|\S*authorized_keys\b|'
+        r'\S*sshd_config\b|/etc/pve/(?:lxc|qemu-server)/\d+\.conf\b)', re.I)),
     ('ifdown-ifreload', re.compile(r'\b(?:ifdown|ifreload)\b', re.I)),
     ('ip-link-down', re.compile(r'\bip\s+link\s+set\s+(?:dev\s+)?\S+\s+down\b', re.I)),
     ('firewall-lockout', re.compile(
@@ -316,6 +319,8 @@ def parse_pre_snapshot(pre_snapshot: str) -> Optional[Tuple[Optional[List[str]],
 def verify_live_snapshot(pre_snapshot: str, min_epoch: Optional[int] = None,
                          snapshot_probe: Optional[SnapshotProbe] = None) -> Tuple[bool, str]:
     '''Verifies PRE_SNAPSHOT exists right now via read-only pct/qm config <id> --snapshot <name> and snaptime >= min_epoch.'''
+    if min_epoch is None:
+        return False, 'approval timestamp unavailable; cannot verify snapshot freshness'
     parsed = parse_pre_snapshot(pre_snapshot)
     if parsed is None:
         return False, 'PRE_SNAPSHOT is not a verifiable qm/pct snapshot command'
