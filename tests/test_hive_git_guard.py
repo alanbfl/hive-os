@@ -7,9 +7,8 @@ import pytest
 import hive_enforcer
 import hive_git_guard as hgg
 import hive_peer_mode as hpm
+from _git_fixtures import clone_repo, repo_fingerprint
 
-GIT_ID = (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'), ('commit.gpgsign', 'false'),
-          ('core.autocrlf', 'false'))
 LOOP_DOCS = ('IDEA.md', 'TASKS.md', 'AUDIT.md')
 
 
@@ -27,17 +26,38 @@ def make_repo(root, loop_docs=True, branch=None, extra=None):
     '''Commits a base tree on main (loop documents optional) and optionally checks out another branch.'''
     files = dict({'src/app.py': 'VALUE = 1\n'}, **(extra or {}))
     files.update({name: '# doc\n' for name in LOOP_DOCS} if loop_docs else {})
-    for relpath, text in files.items():
-        write(root / relpath, text)
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    for key, value in GIT_ID:
-        git(root, 'config', key, value)
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'base')
-    git(root, 'branch', 'team/x')
-    if branch:
-        git(root, 'checkout', '-q', branch)
-    return root
+    return clone_repo(root, files=files, branch=branch or 'main', extra_branches=('team/x',))
+
+
+@pytest.fixture(scope='module')
+def ro_main_repo(tmp_path_factory):
+    repo = make_repo(tmp_path_factory.mktemp('ro_main') / 'product')
+    before = repo_fingerprint(repo)
+    yield repo
+    assert repo_fingerprint(repo) == before
+
+
+@pytest.fixture(scope='module')
+def ro_main_head(ro_main_repo):
+    return git(ro_main_repo, 'rev-parse', 'HEAD')
+
+
+@pytest.fixture(scope='module')
+def ro_team_repo(tmp_path_factory):
+    repo = make_repo(tmp_path_factory.mktemp('ro_team') / 'product', branch='team/x')
+    before = repo_fingerprint(repo)
+    yield repo
+    assert repo_fingerprint(repo) == before
+
+
+@pytest.fixture(scope='module')
+def ro_governance_staged(tmp_path_factory):
+    repo = make_repo(tmp_path_factory.mktemp('ro_gov') / 'product')
+    write(repo / 'IDEA.md', '# doc\nContext update\n')
+    git(repo, 'add', 'IDEA.md')
+    before = repo_fingerprint(repo)
+    yield repo
+    assert repo_fingerprint(repo) == before
 
 
 @pytest.fixture
@@ -100,9 +120,9 @@ MAIN_DENIED = {
 
 
 @pytest.mark.parametrize('cmd', MAIN_DENIED.values(), ids=MAIN_DENIED.keys())
-def test_sc03_ref_moving_command_on_main_is_denied(main_repo, cmd):
+def test_sc03_ref_moving_command_on_main_is_denied(ro_main_repo, ro_main_head, cmd):
     '''SC-03: every ref-moving command form on main is denied.'''
-    assert_denied(cmd.format(sha=git(main_repo, 'rev-parse', 'HEAD')), main_repo)
+    assert_denied(cmd.format(sha=ro_main_head), ro_main_repo)
 
 
 TEAM_DENIED = {
@@ -138,9 +158,9 @@ TEAM_DENIED = {
 
 
 @pytest.mark.parametrize('cmd', TEAM_DENIED.values(), ids=TEAM_DENIED.keys())
-def test_sc03_ref_target_command_from_team_branch_is_denied(team_repo, cmd):
+def test_sc03_ref_target_command_from_team_branch_is_denied(ro_team_repo, cmd):
     '''SC-03: commands targeting main/master are denied from any branch, team/* included.'''
-    assert_denied(cmd, team_repo)
+    assert_denied(cmd, ro_team_repo)
 
 
 COMMIT_WIDENING = {
@@ -162,9 +182,9 @@ COMMIT_WIDENING = {
 
 
 @pytest.mark.parametrize('cmd', COMMIT_WIDENING.values(), ids=COMMIT_WIDENING.keys())
-def test_sc03_commit_widening_on_main_is_denied(governance_staged, cmd):
+def test_sc03_commit_widening_on_main_is_denied(ro_governance_staged, cmd):
     '''SC-03: chained staging, -a/--all/--amend/-o/--only/-i/--include and pathspecs deny a governance commit.'''
-    assert_denied(cmd, governance_staged)
+    assert_denied(cmd, ro_governance_staged)
 
 
 def test_sc03_commit_of_non_governance_file_is_denied(main_repo):
@@ -188,9 +208,9 @@ def test_sc03_commit_renaming_code_into_governance_is_denied(main_repo):
     assert_denied('git commit -m rename', main_repo, 'src/app.py')
 
 
-def test_sc03_commit_with_nothing_staged_is_denied(main_repo):
+def test_sc03_commit_with_nothing_staged_is_denied(ro_main_repo):
     '''SC-03: an empty staged set is not a governance-only commit.'''
-    assert_denied('git commit --allow-empty -m empty', main_repo, 'is empty')
+    assert_denied('git commit --allow-empty -m empty', ro_main_repo, 'is empty')
 
 
 MAIN_ALLOWED = {
@@ -219,9 +239,9 @@ MAIN_ALLOWED = {
 
 
 @pytest.mark.parametrize('cmd', MAIN_ALLOWED.values(), ids=MAIN_ALLOWED.keys())
-def test_sc01_allowed_command_on_main_passes(main_repo, cmd):
+def test_sc01_allowed_command_on_main_passes(ro_main_repo, cmd):
     '''SC-01: clean push/pull --ff-only/fetch/reset HEAD forms and log --grep commit pass on main.'''
-    assert verdict(cmd, main_repo) is None
+    assert verdict(cmd, ro_main_repo) is None
 
 
 def test_sc01_governance_only_commit_on_main_passes(governance_staged):
@@ -249,9 +269,9 @@ TEAM_ALLOWED = {
 
 
 @pytest.mark.parametrize('cmd', TEAM_ALLOWED.values(), ids=TEAM_ALLOWED.keys())
-def test_sc01_team_branch_work_passes(team_repo, cmd):
+def test_sc01_team_branch_work_passes(ro_team_repo, cmd):
     '''SC-01: commits, merges and pushes that stay on a team/* branch pass.'''
-    assert verdict(cmd, team_repo) is None
+    assert verdict(cmd, ro_team_repo) is None
 
 
 @pytest.mark.parametrize('cmd', [
@@ -262,20 +282,20 @@ def test_sc01_team_branch_work_passes(team_repo, cmd):
     'git --git-dir="{repo}/.git" --work-tree="{repo}" merge team/x', 'GIT_TRACE=0 git -C product merge team/x',
     '"C:/Program Files/Git/cmd/git.exe" -C product merge team/x', 'echo start; git -C product merge team/x',
     'git status || git -C product merge team/x'])
-def test_sc03_working_directory_tracking_resolves_the_repo(main_repo, tmp_path, cmd):
+def test_sc03_working_directory_tracking_resolves_the_repo(ro_main_repo, cmd):
     '''SC-03: cd-style moves, relative paths and repeated -C flags resolve the repository the guard inspects.'''
-    assert_denied(cmd.format(repo=main_repo, parent=tmp_path), tmp_path)
+    assert_denied(cmd.format(repo=ro_main_repo, parent=ro_main_repo.parent), ro_main_repo.parent)
 
 
 @pytest.mark.parametrize('cmd', ['git status', 'git diff', 'git log --grep commit', 'git rev-parse HEAD',
                                  'git show HEAD', 'git diff --cached', 'git log -n 1 -- commit'])
-def test_sc02_read_only_commands_never_touch_git_state(main_repo, monkeypatch, cmd):
+def test_sc02_read_only_commands_never_touch_git_state(ro_main_repo, monkeypatch, cmd):
     '''SC-02: read-only git commands are untouched: no repository or branch lookup runs at all.'''
     def forbidden(_path):
         raise AssertionError('read-only command inspected the repository')
     monkeypatch.setattr(hgg, 'git_root', forbidden)
     monkeypatch.setattr(hgg, 'git_branch_for_path', forbidden)
-    assert verdict(cmd, main_repo) is None
+    assert verdict(cmd, ro_main_repo) is None
 
 
 @pytest.mark.parametrize('cmd', ['git merge team/x', 'git push --force origin main', 'git commit -am x'])
@@ -323,21 +343,21 @@ def test_sc04_staged_diff_failure_fails_closed(governance_staged):
     assert_denied('git commit -m gov', governance_staged, 'git diff --cached')
 
 
-def test_sc04_staged_diff_timeout_fails_closed(governance_staged, monkeypatch):
+def test_sc04_staged_diff_timeout_fails_closed(ro_governance_staged, monkeypatch):
     '''SC-04: a git diff --cached that times out denies the commit.'''
     def timeout(*_args, **_kwargs):
         raise subprocess.TimeoutExpired('git', hgg.GIT_TIMEOUT)
     fake = types.SimpleNamespace(run=timeout, SubprocessError=subprocess.SubprocessError)
     monkeypatch.setattr(hgg, 'subprocess', fake)
-    assert_denied('git commit -m gov', governance_staged, 'TimeoutExpired')
+    assert_denied('git commit -m gov', ro_governance_staged, 'TimeoutExpired')
 
 
 @pytest.mark.parametrize('cmd', ['git merge team/x', 'git commit -m gov', 'git push origin HEAD:main',
                                  'git pull --ff-only . team/x', 'git reset --hard team/x'])
-def test_sc04_unresolved_branch_fails_closed(main_repo, monkeypatch, cmd):
+def test_sc04_unresolved_branch_fails_closed(ro_main_repo, monkeypatch, cmd):
     '''SC-04: when the branch cannot be resolved, ref-moving commands fail closed with a diagnostic.'''
     monkeypatch.setattr(hgg, 'git_branch_for_path', lambda _path: None)
-    assert_denied(cmd, main_repo, 'branch UNRESOLVED')
+    assert_denied(cmd, ro_main_repo, 'branch UNRESOLVED')
 
 
 def test_sc04_detached_head_fails_closed(main_repo):
@@ -346,12 +366,12 @@ def test_sc04_detached_head_fails_closed(main_repo):
     assert_denied('git merge team/x', main_repo, 'branch HEAD')
 
 
-def test_sc04_guard_error_fails_closed_without_crashing_enforcer(main_repo, monkeypatch):
+def test_sc04_guard_error_fails_closed_without_crashing_enforcer(ro_main_repo, monkeypatch):
     '''SC-04: an internal guard error returns a deny decision through hive_enforcer instead of crashing it.'''
     def broken(*_args):
         raise RuntimeError('parser exploded')
     monkeypatch.setattr(hgg, 'ref_violation', broken)
-    decision = hive_enforcer.check_run_command({'CommandLine': 'git merge team/x', 'Cwd': str(main_repo)}, '')
+    decision = hive_enforcer.check_run_command({'CommandLine': 'git merge team/x', 'Cwd': str(ro_main_repo)}, '')
     assert decision['decision'] == 'deny' and 'guard error (RuntimeError' in decision['reason']
 
 
@@ -369,12 +389,12 @@ def test_sc02_commit_word_in_arguments_is_not_a_commit(cmd):
     assert hgg.has_git_commit_subcommand(cmd) is False
 
 
-def test_sc02_enforcer_log_grep_commit_skips_commit_gates(main_repo):
+def test_sc02_enforcer_log_grep_commit_skips_commit_gates(ro_main_repo):
     '''SC-02: hive_enforcer no longer runs the commit gates for git log --grep commit (the substring regex did).'''
-    assert hive_enforcer.check_run_command({'CommandLine': 'git log --grep commit', 'Cwd': str(main_repo)}, '') is None
+    assert hive_enforcer.check_run_command({'CommandLine': 'git log --grep commit', 'Cwd': str(ro_main_repo)}, '') is None
 
 
-def test_sc03_enforcer_denies_merge_on_main(main_repo):
+def test_sc03_enforcer_denies_merge_on_main(ro_main_repo):
     '''SC-03: hive_enforcer.check_run_command returns the guard denial for a merge into main.'''
-    decision = hive_enforcer.check_run_command({'CommandLine': 'git merge team/x', 'Cwd': str(main_repo)}, '')
+    decision = hive_enforcer.check_run_command({'CommandLine': 'git merge team/x', 'Cwd': str(ro_main_repo)}, '')
     assert decision['decision'] == 'deny' and decision['reason'].startswith(hgg.GUARD_HEAD)

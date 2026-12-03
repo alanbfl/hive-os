@@ -3,7 +3,6 @@ debate record write and shell protection, and the 24h read-only AGREE gate on <r
 import ast
 import datetime as dt
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,6 +11,7 @@ import hive_enforcer
 import hive_order_hash as hoh
 import hive_peer_mode as hpm
 import hive_team
+from _git_fixtures import clone_repo, repo_fingerprint
 from hive_team_git import TeamError
 
 HOME = Path.home()
@@ -32,21 +32,17 @@ READS = ('Get-Content {rec}', 'Get-Content -Raw {rec}', 'cat {rec}', 'type {rec}
          'Select-String -Path {rec} -Pattern AGREE', 'Get-Content {rec} | Select-String VERDICT')
 
 
-def git(repo, *args):
-    return subprocess.run(['git', '-C', str(repo)] + list(args), capture_output=True, text=True, check=True).stdout
-
-
 @pytest.fixture
 def repo(tmp_path):
-    root = tmp_path / 'repo'
-    (root / 'src').mkdir(parents=True)
-    (root / 'src' / 'app.py').write_text('VALUE = 1\n', encoding='ascii')
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    for key, value in (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'), ('commit.gpgsign', 'false')):
-        git(root, 'config', key, value)
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'init')
-    return root.resolve()
+    return clone_repo(tmp_path / 'repo', files={'src/app.py': 'VALUE = 1\n'}, branch='main')
+
+
+@pytest.fixture(scope='module')
+def ro_repo(tmp_path_factory):
+    root = clone_repo(tmp_path_factory.mktemp('ro_order') / 'repo', files={'src/app.py': 'VALUE = 1\n'}, branch='main')
+    before = repo_fingerprint(root)
+    yield root
+    assert repo_fingerprint(root) == before
 
 
 @pytest.fixture
@@ -179,18 +175,18 @@ def test_sc01_approved_remote_launch_passes_after_enrichment(repo, monkeypatch):
 # SC-02 NO_OP
 @pytest.mark.parametrize('template', READS)
 @pytest.mark.parametrize('record', hpm.DEBATE_RECORD_NAMES)
-def test_sc02_read_only_debate_record_commands_pass(repo, template, record):
+def test_sc02_read_only_debate_record_commands_pass(ro_repo, template, record):
     '''SC-02: Get-Content, cat, type and Select-String reads of a debate record are never denied.'''
-    command = template.format(rec=repo / '.scratchpad' / record)
+    command = template.format(rec=ro_repo / '.scratchpad' / record)
     assert hpm.debate_record_shell_violation(command) is None
-    assert run_cmd(command, repo) is None
+    assert run_cmd(command, ro_repo) is None
 
 
-def test_sc02_canonical_hive_team_runs_pass(repo):
+def test_sc02_canonical_hive_team_runs_pass(ro_repo):
     '''SC-02: canonical hive_team.py runs naming a debate record pass the debate record guard.'''
-    for args in ('session status ' + str(repo), 'discuss %s --brief %s' % (repo, records(repo)[1])):
+    for args in ('session status ' + str(ro_repo), 'discuss %s --brief %s' % (ro_repo, records(ro_repo)[1])):
         command = 'python ' + hpm.PEER_SCRIPT_PATH + ' ' + args
-        assert hpm.debate_record_shell_violation(command) is None and run_cmd(command, repo) is None
+        assert hpm.debate_record_shell_violation(command) is None and run_cmd(command, ro_repo) is None
     assert hpm.debate_record_shell_violation('git status') is None
 
 
@@ -233,9 +229,10 @@ def test_sc02_order_review_detection_and_tools_variants(brief_text, order_path, 
     assert hoh.disallowed_tools(expected) == ('Edit,Write,NotebookEdit,Bash' if expected else 'Edit,Write,NotebookEdit')
 
 
-def test_sc02_other_scratchpad_files_and_targets_stay_ascii_lf_under_cap(repo):
+def test_sc02_other_scratchpad_files_and_targets_stay_ascii_lf_under_cap(ro_repo):
     '''SC-02: non-record .scratchpad paths are not debate records; every target is ASCII, LF, under 500 lines.'''
-    for path in (repo / '.scratchpad' / 'notes.md', repo / 'team_session.json', repo / 'src' / 'peer_reply.md', ''):
+    for path in (ro_repo / '.scratchpad' / 'notes.md', ro_repo / 'team_session.json',
+                 ro_repo / 'src' / 'peer_reply.md', ''):
         assert hpm.is_debate_record(str(path) if path else '') is False
     for path in TARGET_FILES:
         raw = path.read_bytes()
@@ -317,14 +314,14 @@ def test_sc03_direct_record_writes_denied_on_team_branch(repo, variant, tool):
 
 @pytest.mark.parametrize('template', MUTATIONS)
 @pytest.mark.parametrize('record', hpm.DEBATE_RECORD_NAMES)
-def test_sc03_terminal_record_mutations_denied(repo, template, record):
+def test_sc03_terminal_record_mutations_denied(ro_repo, template, record):
     '''SC-03: Move/Copy/Rename/New-Item/Set-Content/Out-File/tee/redirection/glob mutations of a record are denied.'''
-    target = repo / '.scratchpad' / record
-    command = template.format(src=repo / 'src' / 'app.py', rec=target, ws=repo,
+    target = ro_repo / '.scratchpad' / record
+    command = template.format(src=ro_repo / 'src' / 'app.py', rec=target, ws=ro_repo,
                               glob=target.parent / (record[:6] + '*' + record[-3:]))
     direct = hpm.debate_record_shell_violation(command)
     assert direct and direct['decision'] == 'deny' and direct['reason'].startswith(hpm.DEBATE_RECORD_REASON)
-    assert run_cmd(command, repo)['decision'] == 'deny'
+    assert run_cmd(command, ro_repo)['decision'] == 'deny'
 
 
 # SC-04 FAILURE_RECOVERY

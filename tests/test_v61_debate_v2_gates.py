@@ -4,7 +4,6 @@ two-layer stale-fact detection, jargon recording, and stop_sentinel non-coercive
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -19,6 +18,7 @@ import hive_debate_gate as gate
 import hive_team
 import hive_team_worktree as worktree
 import stop_sentinel
+from _git_fixtures import clone_repo
 
 INFRA_YAML = '''proxmox_cluster:
   host_ip: 192.168.42.9
@@ -65,14 +65,7 @@ CLEAN_RESUMEN = (
 
 
 def make_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / 'proj'
-    repo.mkdir()
-    for cmd in (('init', '-q', '-b', 'main'), ('config', 'user.email', 't@e.st'), ('config', 'user.name', 'tester')):
-        subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
-    (repo / 'README.md').write_text('hello\n', encoding='ascii')
-    subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True, capture_output=True)
-    subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-m', 'init'], check=True, capture_output=True)
-    hive_team.create_team_branch(str(repo), 'debate')
+    repo = clone_repo(tmp_path / 'proj', files={'README.md': 'hello\n'}, branch='team/debate')
     hive_team.start_session(str(repo), 'collaborative', max_rounds=20)
     return repo
 

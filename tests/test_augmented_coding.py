@@ -11,6 +11,7 @@ import hive_enforcer
 import hive_peer_mode as hpm
 import hive_team
 import hive_team_git
+from _git_fixtures import clone_repo
 
 SKILL_MD = Path.home() / '.gemini' / 'config' / 'skills' / 'hive-peer-team' / 'SKILL.md'
 PASS_REPORT = {'verdict': 'PASS', 'findings': []}
@@ -34,18 +35,11 @@ def write(path, text):
 
 @pytest.fixture
 def repo(tmp_path):
-    root = tmp_path / 'repo'
-    write(root / 'src' / 'app.py', 'VALUE = 1\n')
-    write(root / 'tests' / 'test_calc.py', CALC_TESTS)
-    write(root / 'tests' / 'calc.test.js', JS_TESTS)
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    for key, value in (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'),
-                       ('commit.gpgsign', 'false'), ('core.autocrlf', 'false')):
-        git(root, 'config', key, value)
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'init')
-    git(root, 'checkout', '-q', '-b', 'team/a5')
-    return root
+    return clone_repo(
+        tmp_path / 'repo',
+        files={'src/app.py': 'VALUE = 1\n', 'tests/test_calc.py': CALC_TESTS, 'tests/calc.test.js': JS_TESTS},
+        branch='team/a5',
+    )
 
 
 @pytest.fixture

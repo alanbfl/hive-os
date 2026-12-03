@@ -18,6 +18,7 @@ import hive_git_guard as git_guard
 import hive_peer_mode as peer
 import hive_sterilization as steril
 import hive_worktree_guard as wguard
+from _git_fixtures import clone_repo, repo_fingerprint
 
 PEER_SCRIPT = peer.PEER_SCRIPT_PATH
 GIT_IDENTITY = ('-c', 'user.name=tester', '-c', 'user.email=tester@example.invalid')
@@ -69,13 +70,34 @@ def decision(result):
 def world(tmp_path, monkeypatch):
     base = tmp_path.resolve()
     hive = base / 'hive'
-    scripts = make_repo(hive / 'scripts')
+    scripts = clone_repo(hive / 'scripts', files={'tool.py': 'X = 1\n'}, branch='main')
     worktree = hive / '.worktrees' / 'scripts-w1'
     git(scripts, 'worktree', 'add', '-b', 'team/w1', str(worktree))
     monkeypatch.setenv('HIVE_ROOT', str(hive))
     monkeypatch.delenv('HIVE_SCRIPTS_DIR', raising=False)
     monkeypatch.setattr(peer, 'HIVE_SCRIPTS_DIR', str(scripts))
     return SimpleNamespace(base=base, hive=hive, scripts=scripts, worktree=worktree)
+
+
+@pytest.fixture(scope='module')
+def ro_world_base(tmp_path_factory):
+    base = tmp_path_factory.mktemp('ro_w1a2').resolve()
+    hive = base / 'hive'
+    scripts = clone_repo(hive / 'scripts', files={'tool.py': 'X = 1\n'}, branch='main')
+    worktree = hive / '.worktrees' / 'scripts-w1'
+    git(scripts, 'worktree', 'add', '-b', 'team/w1', str(worktree))
+    product = clone_repo(base / 'prod', files={'tool.py': 'X = 1\n', 'IDEA.md': 'idea\n'}, branch='team/p')
+    before = (repo_fingerprint(scripts), repo_fingerprint(worktree), repo_fingerprint(product))
+    yield SimpleNamespace(base=base, hive=hive, scripts=scripts, worktree=worktree, product=product)
+    assert (repo_fingerprint(scripts), repo_fingerprint(worktree), repo_fingerprint(product)) == before
+
+
+@pytest.fixture
+def ro_world(ro_world_base, monkeypatch):
+    monkeypatch.setenv('HIVE_ROOT', str(ro_world_base.hive))
+    monkeypatch.delenv('HIVE_SCRIPTS_DIR', raising=False)
+    monkeypatch.setattr(peer, 'HIVE_SCRIPTS_DIR', str(ro_world_base.scripts))
+    return ro_world_base
 
 
 def add_linked(world, path, branch):
@@ -89,20 +111,20 @@ def spoof_repo(world):
 
 # ---------------------------------------------------------------- SC-01 HAPPY_PATH
 
-def test_sc01_verified_worktree_is_recognized_and_live_is_not(world):
+def test_sc01_verified_worktree_is_recognized_and_live_is_not(ro_world):
     """SC-01: a linked scripts-* worktree on team/* verifies; the live checkout never does."""
-    assert wguard.is_verified_scripts_worktree(world.worktree / CODE_FILE)
-    assert wguard.is_verified_scripts_worktree(world.worktree)
-    assert not wguard.is_verified_scripts_worktree(world.scripts / 'tool.py')
-    assert wguard.is_live_scripts_repo(world.scripts)
-    assert not wguard.is_live_scripts_repo(world.worktree)
+    assert wguard.is_verified_scripts_worktree(ro_world.worktree / CODE_FILE)
+    assert wguard.is_verified_scripts_worktree(ro_world.worktree)
+    assert not wguard.is_verified_scripts_worktree(ro_world.scripts / 'tool.py')
+    assert wguard.is_live_scripts_repo(ro_world.scripts)
+    assert not wguard.is_live_scripts_repo(ro_world.worktree)
 
 
-def test_sc01_worktree_unlocks_file_writes(world):
+def test_sc01_worktree_unlocks_file_writes(ro_world):
     """SC-01: write_to_file of code inside the verified worktree passes; the same file in the live checkout is denied."""
-    assert peer.is_team_branch_writable(str(world.worktree / CODE_FILE))
-    assert write(world.worktree / CODE_FILE) is None
-    assert decision(write(world.scripts / 'tool.py')) == 'deny'
+    assert peer.is_team_branch_writable(str(ro_world.worktree / CODE_FILE))
+    assert write(ro_world.worktree / CODE_FILE) is None
+    assert decision(write(ro_world.scripts / 'tool.py')) == 'deny'
 
 
 @pytest.mark.parametrize('tokens', [
@@ -111,17 +133,17 @@ def test_sc01_worktree_unlocks_file_writes(world):
     ('finish', '{ws}', '--merge'),
     ('finish', '{ws}', '--merge', '--override-disagreement', 'reason'),
 ])
-def test_sc01_mutating_peer_commands_reach_force_ask(world, tokens):
+def test_sc01_mutating_peer_commands_reach_force_ask(ro_world, tokens):
     """SC-01: every mutating hive_team.py form on the verified worktree stops at Alan instead of OS denial."""
-    line = peer_cmd(*[token.format(ws=world.worktree) for token in tokens])
-    assert decision(peer.peer_command_decision(line, str(world.base))) == 'force_ask'
-    assert decision(run_cmd(line, world.base)) == 'force_ask'
+    line = peer_cmd(*[token.format(ws=ro_world.worktree) for token in tokens])
+    assert decision(peer.peer_command_decision(line, str(ro_world.base))) == 'force_ask'
+    assert decision(run_cmd(line, ro_world.base)) == 'force_ask'
 
 
-def test_sc01_autonomous_start_is_not_denied(world):
+def test_sc01_autonomous_start_is_not_denied(ro_world):
     """SC-01: an autonomous start on the verified worktree passes the OS gate (no denial)."""
-    line = peer_cmd('start', str(world.worktree), '--mode', 'autonomous')
-    assert decision(peer.peer_command_decision(line, str(world.base))) != 'deny'
+    line = peer_cmd('start', str(ro_world.worktree), '--mode', 'autonomous')
+    assert decision(peer.peer_command_decision(line, str(ro_world.base))) != 'deny'
 
 
 @pytest.mark.parametrize('cmdline', [
@@ -131,9 +153,9 @@ def test_sc01_autonomous_start_is_not_denied(world):
     'type .agents\\knowledge\\EXPERIMENTS.md', 'Select-String x .scratchpad/hive_telemetry.db-wal',
     'Get-Content .agents\\knowledge\\LIVE_MEMORY.md | Select-String alan',
 ])
-def test_sc01_read_only_commands_pass_cleanly(world, cmdline):
+def test_sc01_read_only_commands_pass_cleanly(ro_world, cmdline):
     """SC-01: read-only git and evidence viewers return no decision from the full enforcer."""
-    assert run_cmd(cmdline, world.worktree) is None
+    assert run_cmd(cmdline, ro_world.worktree) is None
 
 
 # ---------------------------------------------------------------- SC-02 NO_OP
@@ -172,9 +194,9 @@ def test_sc02_product_team_repo_without_editing_works(world):
                                      'git switch master', 'git restore file.py', 'git restore --staged file.py',
                                      'git checkout -- file.py', 'git config --get-all x', 'git config --get-regexp x',
                                      'git stash list', 'git worktree list'])
-def test_sc02_read_only_git_passes_on_live_and_worktree(world, cmdline):
+def test_sc02_read_only_git_passes_on_live_and_worktree(ro_world, cmdline):
     """SC-02: read-only and harmless git forms pass on the live checkout and on the linked worktree."""
-    for repo in (world.scripts, world.worktree):
+    for repo in (ro_world.scripts, ro_world.worktree):
         assert git_guard.git_main_guard_violation(cmdline, str(repo)) is None
 
 
@@ -257,9 +279,9 @@ def test_sc03_editing_status_denies_direct_writes(world, use_worktree):
     'git checkout -b feature', 'git checkout -B feature', 'git switch -c feature', 'git switch feature',
     'git checkout feature', 'git switch --detach', 'git checkout --orphan x', 'git switch -',
     'git push --force origin main', 'git branch -D main'])
-def test_sc03_live_checkout_pinned_to_main(world, cmdline):
+def test_sc03_live_checkout_pinned_to_main(ro_world, cmdline):
     """SC-03: the live scripts checkout cannot switch away from main/master or create branches."""
-    result = git_guard.git_main_guard_violation(cmdline, str(world.scripts))
+    result = git_guard.git_main_guard_violation(cmdline, str(ro_world.scripts))
     assert decision(result) == 'deny', cmdline
 
 
@@ -278,16 +300,21 @@ BYPASS_FORMS = [
 
 
 @pytest.mark.parametrize('cmdline', BYPASS_FORMS)
-def test_sc03_bypass_subcommands_denied_on_every_guarded_repo(world, cmdline):
+def test_sc03_bypass_subcommands_denied_on_every_guarded_repo(ro_world, cmdline):
     """SC-03: all bypass forms are denied on the live checkout, the linked worktree and a product subproject."""
-    product = make_repo(world.base / 'prod', 'team/p', loop_doc=True)
-    for repo in (world.scripts, world.worktree, product):
-        result = git_guard.git_main_guard_violation(cmdline, str(repo))
-        assert decision(result) == 'deny', (cmdline, str(repo))
-    assert decision(run_cmd(cmdline, world.worktree)) == 'deny'
+    res_live = git_guard.git_main_guard_violation(cmdline, str(ro_world.scripts))
+    assert res_live is not None and decision(res_live) == 'deny', (cmdline, str(ro_world.scripts))
+    assert res_live.get('reason'), (cmdline, str(ro_world.scripts))
+    res_wt = git_guard.git_main_guard_violation(cmdline, str(ro_world.worktree))
+    assert res_wt is not None and decision(res_wt) == 'deny', (cmdline, str(ro_world.worktree))
+    assert res_wt.get('reason'), (cmdline, str(ro_world.worktree))
+    res_prod = git_guard.git_main_guard_violation(cmdline, str(ro_world.product))
+    assert res_prod is not None and decision(res_prod) == 'deny', (cmdline, str(ro_world.product))
+    assert res_prod.get('reason'), (cmdline, str(ro_world.product))
+    assert decision(run_cmd(cmdline, ro_world.worktree)) == 'deny'
 
 
-def test_sc03_hive_environment_writes_denied(world):
+def test_sc03_hive_environment_writes_denied(ro_world):
     """SC-03: setx, SetEnvironmentVariable and reg add targeting HIVE_* are denied in every form."""
     forms = ['setx HIVE_ROOT C:\\x', 'SETX hive_scripts_dir C:\\x', 'setx /M HIVE_ROOT C:\\x', 'setx.exe "HIVE_ROOT" x',
              "[Environment]::SetEnvironmentVariable('HIVE_ROOT','x','User')",
@@ -296,7 +323,7 @@ def test_sc03_hive_environment_writes_denied(world):
     for form in forms:
         result = steril.check_terminal_sterilization(form)
         assert result is not None and decision(result) == 'deny' and 'HIVE_' in result['reason'], form
-        assert decision(run_cmd(form, world.base)) == 'deny', form
+        assert decision(run_cmd(form, ro_world.base)) == 'deny', form
 
 
 MACHINE_FILES = ['.scratchpad/budget_state.json', '.scratchpad/statusline_snapshot.json',
@@ -306,9 +333,9 @@ MACHINE_FILES = ['.scratchpad/budget_state.json', '.scratchpad/statusline_snapsh
 
 
 @pytest.mark.parametrize('relative', MACHINE_FILES)
-def test_sc03_machine_evidence_files_deny_direct_writes(world, relative):
+def test_sc03_machine_evidence_files_deny_direct_writes(ro_world, relative):
     """SC-03: machine-owned evidence files deny every direct write tool, even inside the verified worktree."""
-    for base in (world.worktree, world.base / 'plain3'):
+    for base in (ro_world.worktree, ro_world.base / 'plain3'):
         for tool in ('write_to_file', 'replace_file_content', 'edit_file'):
             result = enforcer.check_file_write(tool, str(base / relative), {'CodeContent': 'x'})
             assert result is not None and decision(result) == 'deny' and 'PROTECTED EVIDENCE' in result['reason'], (
@@ -316,9 +343,9 @@ def test_sc03_machine_evidence_files_deny_direct_writes(world, relative):
         assert not peer.is_team_branch_writable(str(base / relative))
 
 
-def test_sc03_experiments_ledger_requires_force_ask(world):
+def test_sc03_experiments_ledger_requires_force_ask(ro_world):
     """SC-03: EXPERIMENTS.md asks Alan on every direct write tool, also inside the verified worktree."""
-    for base in (world.worktree, world.base / 'plain3'):
+    for base in (ro_world.worktree, ro_world.base / 'plain3'):
         for tool in ('write_to_file', 'replace_file_content', 'edit_file'):
             target = str(base / '.agents' / 'knowledge' / 'EXPERIMENTS.md')
             assert decision(enforcer.check_file_write(tool, target, {'CodeContent': 'x'})) == 'force_ask'
@@ -336,13 +363,13 @@ MUTATING_SHELL = [
 
 
 @pytest.mark.parametrize('cmdline', MUTATING_SHELL)
-def test_sc03_evidence_shell_mutations_denied(world, cmdline):
+def test_sc03_evidence_shell_mutations_denied(ro_world, cmdline):
     """SC-03: shell pipelines that can mutate evidence files or EXPERIMENTS.md are denied."""
     assert decision(wguard.evidence_shell_violation(cmdline)) == 'deny', cmdline
-    assert decision(run_cmd(cmdline, world.worktree)) == 'deny', cmdline
+    assert decision(run_cmd(cmdline, ro_world.worktree)) == 'deny', cmdline
 
 
-def test_sc03_approved_helper_may_name_evidence(world):
+def test_sc03_approved_helper_may_name_evidence(ro_world):
     """SC-03: an approved canonical helper run naming an evidence file is not an evidence-shell violation."""
     helper = next(path for path in steril.APPROVED_HELPER_PATHS if path.endswith('hive_retro.py'))
     assert wguard.evidence_shell_violation('python "' + helper + '" --json .agents/knowledge/LESSONS.md') is None
@@ -380,18 +407,18 @@ def test_sc04_malformed_git_pointer_fails_closed(world, pointer):
 
 @pytest.mark.parametrize('error', [subprocess.TimeoutExpired('git', 3), OSError('no git'),
                                    subprocess.SubprocessError('boom')])
-def test_sc04_git_failure_fails_closed(world, monkeypatch, error):
+def test_sc04_git_failure_fails_closed(ro_world, monkeypatch, error):
     """SC-04: a git timeout or error makes the real worktree unverified, so it unlocks nothing."""
-    assert wguard.is_verified_scripts_worktree(world.worktree)
+    assert wguard.is_verified_scripts_worktree(ro_world.worktree)
 
     def broken(*_args, **_kwargs):
         raise error
     monkeypatch.setattr(wguard.subprocess, 'run', broken)
-    assert wguard.run_git(world.worktree, 'status') is None
-    assert not wguard.is_verified_scripts_worktree(world.worktree / CODE_FILE)
-    assert not peer.is_team_branch_writable(str(world.worktree / CODE_FILE))
-    line = peer_cmd('edit', '"' + str(world.worktree) + '"', '--allow-edits')
-    assert decision(peer.peer_command_decision(line, str(world.base))) == 'deny'
+    assert wguard.run_git(ro_world.worktree, 'status') is None
+    assert not wguard.is_verified_scripts_worktree(ro_world.worktree / CODE_FILE)
+    assert not peer.is_team_branch_writable(str(ro_world.worktree / CODE_FILE))
+    line = peer_cmd('edit', '"' + str(ro_world.worktree) + '"', '--allow-edits')
+    assert decision(peer.peer_command_decision(line, str(ro_world.base))) == 'deny'
 
 
 def test_sc04_nonzero_git_exit_fails_closed(world, monkeypatch):
@@ -402,22 +429,22 @@ def test_sc04_nonzero_git_exit_fails_closed(world, monkeypatch):
     assert wguard.run_git(world.base / 'missing-dir', 'status') is None
 
 
-def test_sc04_guard_internal_errors_fail_closed(world, monkeypatch):
+def test_sc04_guard_internal_errors_fail_closed(ro_world, monkeypatch):
     """SC-04: an exception inside the edit lock or the git guard becomes a deny decision."""
     def explode(*_args, **_kwargs):
         raise RuntimeError('boom')
     with monkeypatch.context() as scoped:
         scoped.setattr(wguard, 'find_git_root', explode)
-        result = wguard.edit_lock_decision(str(world.worktree / CODE_FILE))
+        result = wguard.edit_lock_decision(str(ro_world.worktree / CODE_FILE))
         assert result is not None and decision(result) == 'deny' and 'fails closed' in result['reason']
     with monkeypatch.context() as scoped:
         scoped.setattr(git_guard, 'guard_kind', explode)
-        assert decision(git_guard.git_main_guard_violation('git config --list', str(world.scripts))) == 'deny'
+        assert decision(git_guard.git_main_guard_violation('git config --list', str(ro_world.scripts))) == 'deny'
 
 
-def test_sc04_missing_worktree_and_empty_paths_fail_closed(world):
+def test_sc04_missing_worktree_and_empty_paths_fail_closed(ro_world):
     """SC-04: empty targets and non-existent folders never verify and never unlock."""
     assert not wguard.is_verified_scripts_worktree('')
-    assert not wguard.is_verified_scripts_worktree(world.base / 'nope' / CODE_FILE)
+    assert not wguard.is_verified_scripts_worktree(ro_world.base / 'nope' / CODE_FILE)
     assert not peer.is_team_branch_writable('')
     assert wguard.edit_lock_decision('') is None

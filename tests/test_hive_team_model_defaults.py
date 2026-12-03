@@ -1,24 +1,16 @@
 """SC-01..SC-04: mode-based default peer model (sonnet read-only, opus edits) with verbatim explicit override."""
-import subprocess
-
 import pytest
 
 import hive_team
+from _git_fixtures import clone_repo
 from test_hive_team import FakeRunner
 
 PROMPT_MODEL = '--model'
-GIT_ID = ['-c', 'user.name=Hive Test', '-c', 'user.email=hive@test.invalid', '-c', 'commit.gpgsign=false']
 
 
 @pytest.fixture
 def repo(tmp_path):
-    root = tmp_path / 'repo'
-    (root / 'src').mkdir(parents=True)
-    (root / 'src' / 'app.py').write_text('VALUE = 1\n', encoding='ascii')
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    subprocess.run(['git', '-C', str(root)] + GIT_ID + ['add', '-A'], check=True)
-    subprocess.run(['git', '-C', str(root)] + GIT_ID + ['commit', '-q', '-m', 'init'], check=True)
-    return root
+    return clone_repo(tmp_path / 'repo', files={'src/app.py': 'VALUE = 1\n'}, branch='main')
 
 
 @pytest.fixture

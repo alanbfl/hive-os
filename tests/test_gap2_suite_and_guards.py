@@ -16,6 +16,7 @@ import hive_suite
 import hive_team
 import hive_team_git
 import hive_test_ratchet
+from _git_fixtures import clone_repo
 
 CALC = ('def test_add():\n    assert 1 + 1 == 2\n\n\ndef test_sub():\n    assert 2 - 1 == 1\n\n\n'
         'class TestOps:\n    def test_mul(self):\n        assert 2 * 2 == 4\n')
@@ -40,20 +41,9 @@ def write(path, text):
 
 def build(tmp_path, files=None, tests=True, name='repo'):
     '''Commits a base tree on main and checks out team/gap2; .scratchpad/ is excluded like a real workspace.'''
-    root = tmp_path / name
     base = dict({'src/app.py': 'VALUE = 1\n'}, **({'tests/test_calc.py': CALC} if tests else {}))
     base.update(files or {})
-    for relpath, text in base.items():
-        write(root / relpath, text)
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    for key, value in (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'),
-                       ('commit.gpgsign', 'false'), ('core.autocrlf', 'false')):
-        git(root, 'config', key, value)
-    write(root / '.git' / 'info' / 'exclude', '.scratchpad/\n')
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'init')
-    git(root, 'checkout', '-q', '-b', 'team/gap2')
-    return root.resolve()
+    return clone_repo(tmp_path / name, files=base, branch='team/gap2', exclude_scratchpad=True)
 
 
 def commit(repo, files=None, delete=()):

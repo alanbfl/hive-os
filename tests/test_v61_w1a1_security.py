@@ -1,6 +1,5 @@
 '''V6.1 W1a-1: worktree ff merge, Lane B four-guard audit flow, live-dir verifier loading, AST test-integrity ratchet.'''
 import json
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +13,8 @@ import hive_team_finish as fin
 import hive_team_git
 import hive_team_worktree as wt
 import hive_test_integrity as integrity
-from test_gap2_suite_and_guards import build, commit, fake_suite, git, pass_arbiter, write
+from _git_fixtures import clone_empty_repo, clone_repo
+from test_gap2_suite_and_guards import CALC, build, commit, fake_suite, git, pass_arbiter, write
 
 AGREE_APP = 'src/app.py:1 reviewed the changed hunk.\nVERDICT: AGREE'
 
@@ -33,13 +33,14 @@ def reply(text, writes=None, seen=None, boom=False):
 
 @pytest.fixture
 def lane(tmp_path):
-    repo = build(tmp_path)
-    git(repo, 'checkout', '-q', 'main')
+    repo = clone_repo(
+        tmp_path / 'repo', files={'src/app.py': 'VALUE = 1\n', 'tests/test_calc.py': CALC},
+        branch='main', exclude_scratchpad=True,
+    )
     tree = Path(wt.create_worktree(str(repo), 'w1', str(tmp_path / 'wts'))['worktree'])
-    hooks, scripts = tmp_path / 'hooks', tmp_path / 'live'
+    hooks = tmp_path / 'hooks'
     write(hooks / 'l1_hook.py', 'X = 1\n')
-    scripts.mkdir()
-    subprocess.run(['git', 'init', '-q', str(scripts)], check=True)
+    scripts = clone_empty_repo(tmp_path / 'live')
     write(tmp_path / 'brief.md', 'brief\n')
     hive_team.start_session(str(tree), 'collaborative')
     return SimpleNamespace(repo=repo, tree=tree, guard=(scripts, hooks), brief=str(tmp_path / 'brief.md'),

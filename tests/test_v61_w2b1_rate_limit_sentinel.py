@@ -4,7 +4,6 @@ autonomous breaker statuses and tamper protection.'''
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -18,6 +17,7 @@ import hive_team_worktree as htw
 import hive_worktree_guard as hwg
 import stop_sentinel
 import telemetry_db
+from _git_fixtures import clone_repo
 
 RESUMEN = ('El plan tiene un defecto real en el manejo del limite y requiere aislar la cuota por cuenta.')
 PEER_REPLY = '## Revision\nDetalle tecnico.\n\nVERDICT: REVISE\n\n## Resumen para Alan\n' + RESUMEN + '\n'
@@ -27,14 +27,7 @@ RESET_7D = 1796600000
 
 
 def init_team_repo(folder: Path) -> Path:
-    folder.mkdir(parents=True, exist_ok=True)
-    for args in (('init', '-b', 'main'), ('config', 'user.email', 't@example.com'), ('config', 'user.name', 'T')):
-        subprocess.run(['git', '-C', str(folder), *args], check=True, capture_output=True)
-    (folder / 'app.py').write_text('VALUE = 1\n', encoding='ascii')
-    subprocess.run(['git', '-C', str(folder), 'add', 'app.py'], check=True, capture_output=True)
-    subprocess.run(['git', '-C', str(folder), 'commit', '-m', 'init'], check=True, capture_output=True)
-    subprocess.run(['git', '-C', str(folder), 'checkout', '-b', 'team/test'], check=True, capture_output=True)
-    return folder
+    return clone_repo(folder, files={'app.py': 'VALUE = 1\n'}, branch='team/test')
 
 
 def write_brief(folder: Path, text: str = 'Review W2b-1 brief.') -> Path:

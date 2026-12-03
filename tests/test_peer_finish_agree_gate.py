@@ -5,9 +5,12 @@ import hive_enforcer
 import hive_peer_mode as hpm
 import hive_team
 import hive_team_git
-from test_gap2_suite_and_guards import build, commit, fake_suite, git, pass_arbiter, review, team_cmd
+from _git_fixtures import clone_repo_with_tree
+from test_gap2_suite_and_guards import CALC, fake_suite, git, pass_arbiter, team_cmd
 
 SESSION = ('.scratchpad', 'team_session.json')
+BASE_FILES = {'src/app.py': 'VALUE = 1\n', 'tests/test_calc.py': CALC}
+EDIT_COMMIT = ({'src/app.py': 'VALUE = 2\n'},)
 
 
 def session_of(repo):
@@ -16,10 +19,10 @@ def session_of(repo):
 
 def prepare(tmp_path, entries):
     '''Branch with one committed edit and a debate_log whose entries all name the exact HEAD tree (or a stale one).'''
-    repo = build(tmp_path)
-    commit(repo, {'src/app.py': 'VALUE = 2\n'})
-    reviewed = review(repo, tmp_path)[1]['reviewed_tree']
-    state = session_of(repo)
+    repo, reviewed = clone_repo_with_tree(
+        tmp_path / 'repo', files=BASE_FILES, branch='team/gap2', exclude_scratchpad=True, commits=EDIT_COMMIT,
+    )
+    state = hive_team.new_state('collaborative', 'team/gap2', 6)
     state['debate_log'] = [dict(entry, reviewed_tree=reviewed if not entry.pop('stale', False) else 'deadbeef')
                            for entry in entries]
     hive_team.save_session(str(repo), state)

@@ -27,6 +27,7 @@ import hive_shell_text
 import hive_ssh_probe
 import hive_sterilization
 import hive_team_worktree
+from _git_fixtures import clone_repo
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -34,13 +35,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _make_approved_workspace(path: Path, cmd: str) -> tuple[Path, str]:
-    path.mkdir(parents=True, exist_ok=True)
-    _git(path, 'init', '-q', '-b', 'main')
-    _git(path, 'config', 'user.email', 'test@hive.local')
-    _git(path, 'config', 'user.name', 'Hive Tester')
-    (path / 'app.py').write_text('x = 1\n', encoding='ascii')
-    _git(path, 'add', '.')
-    _git(path, 'commit', '-q', '-m', 'init')
+    path = clone_repo(path, files={'app.py': 'x = 1\n'}, branch='main')
     sha = _git(path, 'rev-parse', 'HEAD').strip()
     plan_text = (
         'EXEC_CWD: ' + str(path) + '\n'

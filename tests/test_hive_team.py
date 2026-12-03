@@ -20,6 +20,7 @@ import l1_post_verify
 import l1_stop_hook
 import lessons_manager as lm
 import telemetry_db
+from _git_fixtures import clone_repo
 
 SKILL_SCRIPTS = Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts'
 T = TypeVar('T')
@@ -33,13 +34,7 @@ def git(repo, *args):
 
 @pytest.fixture
 def repo(tmp_path):
-    root = tmp_path / 'repo'
-    (root / 'src').mkdir(parents=True)
-    (root / 'src' / 'app.py').write_text('VALUE = 1\n', encoding='ascii')
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'init')
-    return root
+    return clone_repo(tmp_path / 'repo', files={'src/app.py': 'VALUE = 1\n'}, branch='main')
 
 
 @pytest.fixture

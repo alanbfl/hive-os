@@ -15,6 +15,7 @@ import hive_recall
 import hive_team
 import knowledge_linter
 import lessons_manager as lm
+from _git_fixtures import clone_repo
 
 HOME = Path.home()
 GEMINI = HOME / '.gemini' / 'config' / 'GEMINI.md'
@@ -31,15 +32,7 @@ def git(repo, *args):
 
 @pytest.fixture
 def repo(tmp_path):
-    root = tmp_path / 'repo'
-    (root / 'src').mkdir(parents=True)
-    (root / 'src' / 'app.py').write_text('VALUE = 1\n', encoding='ascii')
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    for key, value in (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'), ('commit.gpgsign', 'false')):
-        git(root, 'config', key, value)
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'init')
-    return root.resolve()
+    return clone_repo(tmp_path / 'repo', files={'src/app.py': 'VALUE = 1\n'}, branch='main')
 
 @pytest.fixture
 def brief(tmp_path):

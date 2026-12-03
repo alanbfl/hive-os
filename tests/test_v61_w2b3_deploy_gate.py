@@ -27,6 +27,7 @@ import hive_peer_mode
 import hive_shell_lex
 import hive_ssh_probe
 import hive_team_worktree
+from _git_fixtures import clone_repo
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -34,14 +35,8 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def make_repo(path: Path) -> tuple[Path, str]:
-    path.mkdir(parents=True, exist_ok=True)
-    git(path, 'init', '-q', '-b', 'main')
-    git(path, 'config', 'user.email', 'test@hive.local')
-    git(path, 'config', 'user.name', 'Hive Tester')
-    (path / 'app.py').write_text('x = 1\n', encoding='ascii')
-    git(path, 'add', '.')
-    git(path, 'commit', '-q', '-m', 'init')
-    return path, git(path, 'rev-parse', 'HEAD').strip()
+    repo = clone_repo(path, files={'app.py': 'x = 1\n'}, branch='main')
+    return repo, git(repo, 'rev-parse', 'HEAD').strip()
 
 
 def write_plan(ws: Path, commands: list[str], exec_cwd: Optional[str] = None, commit: Optional[str] = None,

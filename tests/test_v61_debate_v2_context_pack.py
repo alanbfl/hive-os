@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,6 +19,7 @@ import hive_context_pack as cpack
 import hive_recall
 import hive_team
 import hive_team_worktree as worktree
+from _git_fixtures import clone_repo
 
 DESIGN_BRIEF = '''<alan_constraints>
 Private homelab with zero live money; optimize for safe autonomy without approval bottlenecks.
@@ -43,14 +43,7 @@ def write_jsonl(path: Path, records: list) -> Path:
 
 
 def make_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / 'proj'
-    repo.mkdir()
-    for cmd in (('init', '-q', '-b', 'main'), ('config', 'user.email', 't@e.st'), ('config', 'user.name', 'tester')):
-        subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
-    (repo / 'README.md').write_text('ok\n', encoding='ascii')
-    subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True, capture_output=True)
-    subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-m', 'init'], check=True, capture_output=True)
-    hive_team.create_team_branch(str(repo), 'sym')
+    repo = clone_repo(tmp_path / 'proj', files={'README.md': 'ok\n'}, branch='team/sym')
     hive_team.start_session(str(repo), 'collaborative')
     return repo
 

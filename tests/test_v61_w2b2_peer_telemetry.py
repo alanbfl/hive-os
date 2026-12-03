@@ -26,6 +26,7 @@ import hive_team_audit
 import hive_team_finish
 import hive_team_worktree
 import telemetry_db
+from _git_fixtures import clone_repo
 from hive_team_git import TeamError
 
 
@@ -34,16 +35,7 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def make_team_repo(path: Path, branch: str = 'team/demo') -> Path:
-    path.mkdir(parents=True, exist_ok=True)
-    git(path, 'init', '-q', '-b', 'main')
-    git(path, 'config', 'user.email', 'test@hive.local')
-    git(path, 'config', 'user.name', 'Hive Tester')
-    (path / 'app.py').write_text('def ok():\n    return 1\n', encoding='ascii')
-    git(path, 'add', '.')
-    git(path, 'commit', '-q', '-m', 'init')
-    if branch != 'main':
-        git(path, 'checkout', '-q', '-b', branch)
-    return path
+    return clone_repo(path, files={'app.py': 'def ok():\n    return 1\n'}, branch=branch)
 
 
 def ok_json(text: str = 'All clear.\n\nVERDICT: AGREE\n\n## Resumen para Alan\nListo.', cost: float = 0.25) -> str:

@@ -18,6 +18,7 @@ import pytest
 import hive_suite
 import hive_suite_parallel as hsp
 import hive_team_worktree
+from _git_fixtures import clone_repo
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 
@@ -33,18 +34,7 @@ def write(path: Path, text: str) -> None:
 
 
 def build_repo(tmp_path: Path, base_files: dict, name: str = 'repo') -> Path:
-    root = tmp_path / name
-    for relpath, text in base_files.items():
-        write(root / relpath, text)
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
-    for key, value in (('user.name', 'Hive Test'), ('user.email', 'hive@test.invalid'),
-                       ('commit.gpgsign', 'false'), ('core.autocrlf', 'false')):
-        git(root, 'config', key, value)
-    write(root / '.git' / 'info' / 'exclude', '.scratchpad/\n')
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'init')
-    git(root, 'checkout', '-q', '-b', 'team/exp003')
-    return root.resolve()
+    return clone_repo(tmp_path / name, files=base_files, branch='team/exp003', exclude_scratchpad=True)
 
 
 def commit(repo: Path, files: dict) -> None:
