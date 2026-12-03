@@ -40,7 +40,7 @@ TRANSFER_VAL_FLAGS = frozenset(('-F', '-P', '-i', '-o', '-c', '-l', '-S', '-J', 
 URI_DEST_RE = re.compile(r'^(?:scp|sftp|rsync)://(?:[^@/]+@)?(\[[^\]]+\]|[^/:]+)(?::\d+)?(/.*)?$', re.I)
 REMOTE_DEST_RE = re.compile(r'^(?:[^@:/\\]+@)?(\[[^\]]+\]|[^:/\\]+):(.*)$')
 WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:[\\/]')
-REDIR_RE = re.compile(r'^\d*&?(?:>>?|<<<|<<|<>|<)(?:&)?')
+REDIR_RE = re.compile(r'^(?:\d+|\*)?&?(?:>>?|<<<|<<|<>|<)(?:&)?')
 
 CLASS_C_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('mkfs', re.compile(r'\bmkfs(?:\.\w+)?\b', re.I)),

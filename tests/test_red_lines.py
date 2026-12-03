@@ -217,6 +217,8 @@ def test_sc01_clean_merge_probes_and_reversible_deploys_run_without_popups(tmp_p
     ('scp ./interfaces root@192.168.42.9:/etc/network/interfaces 2>&1', 'Class E'),
     ('scp ./interfaces root@192.168.42.9:/etc/network/interfaces 2>/dev/null', 'Class E'),
     ('scp ./hosts root@192.168.42.9:/etc/hosts 2> err.log', 'Class E'),
+    ('scp ./interfaces root@192.168.42.9:/etc/network/interfaces *> out.log', 'Class E'),
+    ('scp ./interfaces root@192.168.42.9:/etc/network/interfaces *>$null', 'Class E'),
 ])
 def test_sc02_and_sc03_irreversible_stop_list_classes_a_to_e(tmp_path, cmd, expected_class):
     '''SC-03: every Class A-E irreversible command triggers force_ask even when Opus approved in deploy_plan.md.'''
