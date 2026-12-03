@@ -9,6 +9,7 @@ import re
 import subprocess
 
 from hive_common import deny, fold
+from hive_deploy_safety import park_or_ask
 from hive_order_gates import block_texts, declared_targets
 from hive_worktree_guard import (
     claims_scripts_worktree, edit_lock_decision, evidence_file_decision,
@@ -30,6 +31,7 @@ PROTECTED_HOME_DIRS = ('.gemini', '.claude', '.ssh')
 ALLOW_EDITS_FLAG = '--allow-edits'
 MERGE_FLAG = '--merge'
 ALLOW_TEST_DELETION_FLAG = '--allow-test-deletion'
+ALLOW_RED_LINE_FLAG = '--allow-red-line-change'
 FINISH_COMMAND = 'finish'
 TOKEN_REGEX = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
 SAFETY_REASON = ("PEER TEAM SAFETY: hive_team.py --allow-edits and autonomous mode run only on a verified team/* git "
@@ -48,6 +50,8 @@ MERGE_SAFETY_REASON = ("PEER TEAM SAFETY: hive_team.py finish --merge runs only 
 TEST_DELETION_REASON = ("PEER TEAM TEST RATCHET: hive_team.py --allow-test-deletion lets a round delete or disable "
                         "existing tests and always needs Alan's explicit approval, even inside an active autonomous "
                         "session. Details: ")
+RED_LINE_REASON = ("PEER TEAM RED-LINE GATE: hive_team.py --allow-red-line-change permits merging changes to Hive OS "
+                   "red-line security gates and always needs Alan's explicit approval. Details: ")
 ORDERS_RELATIVE = os.path.join('.scratchpad', 'l1_orders.txt')
 GOVERNANCE_DOC_NAMES = ('claude.md', 'agents.md', 'idea.md', 'tasks.md', 'audit.md')
 GOVERNANCE_RULES_MARKER = '/.claude/rules/'
@@ -61,10 +65,11 @@ PROTECTED_PEER_REASON = ("OS/TIER-1 PROTECTION: hive_team.py --allow-edits, auto
                          "and finish --merge never run on ~/.gemini, ~/.claude, " + HIVE_SCRIPTS_DIR + " or Tier-1 "
                          "paths, even inside a git repository on a team/* branch. Change OS code through a Variant D "
                          "l1_orders.txt run by l1_launcher.py. Details: ")
-DEBATE_RECORD_NAMES = ('team_session.json', 'peer_reply.md', 'discuss_attempts.json')
+DEBATE_RECORD_NAMES = ('team_session.json', 'peer_reply.md', 'discuss_attempts.json', 'deploy_ledger.jsonl')
 DEBATE_RECORD_DIR = '.scratchpad'
 DEBATE_RECORD_REGEX = re.compile(
-    r'team_session\.json|peer_reply\.md|discuss_attempts\.json|(?:team_s|peer_r|discus)[^\s\\/"\']*~\d', re.IGNORECASE)
+    r'team_session\.json|peer_reply\.md|discuss_attempts\.json|deploy_ledger\.jsonl|'
+    r'(?:team_s|peer_r|discus|deploy)[^\s\\/"\']*~\d', re.IGNORECASE)
 PIPELINE_END_REGEX = r'[;&\n]'
 SHELL_EXEC_REGEX = re.compile(r'[<>(){}`]')
 READ_ONLY_VERBS = ('get-content', 'cat', 'type', 'select-string')
@@ -262,25 +267,33 @@ def override_force_ask(tokens, cwd, reason):
 
 
 def peer_command_decision(raw_cmdline, cwd):
-    """Gates hive_team.py runs: read-only commands and finish without --merge pass (None); --allow-edits,
-    autonomous starts, --allow-test-deletion and finish --merge on a protected OS/Tier-1 workspace or off team/* are
-    denied; --allow-test-deletion and
-    finish --merge always stop at Alan (force_ask), even inside an active autonomous session; relay edits pass
-    inside an active autonomous session and stop at Alan otherwise."""
+    """Gates hive_team.py runs: read-only commands, finish without --merge, and clean team/* finish --merge pass
+    (None, verified inside hive_team_finish.py); protected OS/Tier-1 workspaces or off-team/* mutations deny;
+    --allow-test-deletion, --allow-red-line-change and --override-disagreement always stop at Alan (or park in
+    no-freeze mode); relay edits pass inside an active autonomous session and stop at Alan otherwise."""
     for tokens in peer_statements(raw_cmdline):
         merge = tokens[:1] == [FINISH_COMMAND] and MERGE_FLAG in tokens
-        if merge or requests_autonomous(tokens) or ALLOW_EDITS_FLAG in tokens or ALLOW_TEST_DELETION_FLAG in tokens:
+        if (merge or requests_autonomous(tokens) or ALLOW_EDITS_FLAG in tokens
+                or ALLOW_TEST_DELETION_FLAG in tokens or ALLOW_RED_LINE_FLAG in tokens):
             workspace = target_workspace(tokens, cwd)
             if is_protected_path(workspace) or (claims_scripts_worktree(workspace)
                                                 and not is_verified_scripts_worktree(workspace)):
                 return deny(PROTECTED_PEER_REASON + 'workspace ' + workspace + ' is a protected OS path.')
         if ALLOW_TEST_DELETION_FLAG in tokens:
-            return team_force_ask(tokens, cwd, SAFETY_REASON, TEST_DELETION_REASON)
-        if tokens[:1] == [FINISH_COMMAND] and MERGE_FLAG in tokens:
+            return park_or_ask(team_force_ask(tokens, cwd, SAFETY_REASON, TEST_DELETION_REASON),
+                               target_workspace(tokens, cwd))
+        if ALLOW_RED_LINE_FLAG in tokens:
+            return park_or_ask(team_force_ask(tokens, cwd, MERGE_SAFETY_REASON, RED_LINE_REASON),
+                               target_workspace(tokens, cwd))
+        if merge:
             override = override_reason(tokens)
             if override is not None:
-                return override_force_ask(tokens, cwd, override)
-            return team_force_ask(tokens, cwd, MERGE_SAFETY_REASON, MERGE_REASON)
+                return park_or_ask(override_force_ask(tokens, cwd, override), target_workspace(tokens, cwd))
+            workspace = target_workspace(tokens, cwd)
+            branch = git_branch_for_path(workspace)
+            if not is_team_branch(branch):
+                return deny(MERGE_SAFETY_REASON + 'workspace ' + workspace + ' is on branch ' + str(branch) + '.')
+            continue
         edits, autonomous = ALLOW_EDITS_FLAG in tokens, requests_autonomous(tokens)
         if not edits and not autonomous:
             continue
@@ -292,9 +305,11 @@ def peer_command_decision(raw_cmdline, cwd):
             continue
         session = load_active_session(workspace)
         if session and breaker_open(session):
-            return {'decision': 'force_ask', 'reason': BREAKER_REASON + 'session status ' + str(session.get('status'))
-                    + ', round ' + str(session.get('current_round')) + '/' + str(session.get('max_rounds')) + '.'}
-        return {'decision': 'force_ask', 'reason': CHECKPOINT_REASON + 'branch ' + str(branch) + ' in ' + workspace + '.'}
+            return park_or_ask({'decision': 'force_ask', 'reason': BREAKER_REASON + 'session status '
+                                + str(session.get('status')) + ', round ' + str(session.get('current_round'))
+                                + '/' + str(session.get('max_rounds')) + '.'}, workspace)
+        return park_or_ask({'decision': 'force_ask', 'reason': CHECKPOINT_REASON + 'branch ' + str(branch)
+                            + ' in ' + workspace + '.'}, workspace)
     return None
 
 

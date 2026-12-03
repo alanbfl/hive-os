@@ -20,7 +20,7 @@ from hive_deploy_verbs import (
     SHELL_BINS, SHELL_META_RE, SHELL_PIPE_RE, SUB_VAL_FLAGS, SUPABASE_DIR, SUPABASE_TWO,
     SYSTEMCTL_MUTATE, TOKEN_RE, WGET_DATA_PREFIXES, WGET_METHOD_FLAGS, WIN_DRIVE_RE, WRANGLER_DIR,
     WRANGLER_MUTATE, WRANGLER_THREE, WRANGLER_TWO, WRAPPER_VAL_FLAGS, base_cmd, deescape_arg,
-    is_whole_quoted, match_deploy_glob, unquote_token)
+    has_relative_local_path, is_whole_quoted, match_deploy_glob, unquote_token)
 from hive_loopback_http import is_safe_loopback_http
 from hive_shell_text import join_line_continuations, split_statements, split_statements_all, strip_shell_comments
 
@@ -274,9 +274,10 @@ def _classify_one(tokens: List[str], raw_cmdline: str = '') -> Optional[dict]:
     args = [deescape_arg(t) for t in raw_tokens]
     lows = [a.lower() for a in args]
     if head in REMOTE_SHELL_BINS:
-        return _hit(head, tokens, is_ssh=(head == 'ssh'))
+        dir_dep = has_relative_local_path(args) if head in ('scp', 'pscp') else False
+        return _hit(head, tokens, dir_dep=dir_dep, is_ssh=(head == 'ssh'))
     if head == 'rsync' and any(REMOTE_RSYNC_RE.match(a) and not WIN_DRIVE_RE.match(a) for a in args):
-        return _hit('rsync', tokens)
+        return _hit('rsync', tokens, dir_dep=has_relative_local_path(args))
     if head in ALWAYS_REMOTE_HEADS:
         return _hit(head, tokens)
     if head in ('invoke-command', 'icm') and any(a.split(':', 1)[0] in PS_REMOTE_FLAGS for a in lows):

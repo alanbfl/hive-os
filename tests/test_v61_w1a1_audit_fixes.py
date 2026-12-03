@@ -21,7 +21,8 @@ def test_sc03_lane_a_hive_security_file_requires_opus(lane):
     code, out = finish(lane)
     assert (code, out['verdict'], out['merged']) == (1, 'SECURITY_ARCH', False)
     assert review(lane, 'hive_enforcer.py:1 verified.\nVERDICT: AGREE', model='opus')[0] == 0
-    assert finish(lane)[1]['verdict'] == 'MERGED'
+    assert finish(lane)[1]['verdict'] == 'RED_LINE_CHANGE'
+    assert finish(lane, allow_red_line_change=True)[1]['verdict'] == 'MERGED'
 
 
 def test_sc03_uncommitted_review_requires_hunk_citations(lane):

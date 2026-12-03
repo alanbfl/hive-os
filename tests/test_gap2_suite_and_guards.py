@@ -331,7 +331,9 @@ def test_sc03_protected_git_path_denies_mutating_peer_commands(tmp_path, monkeyp
                          hive_enforcer.check_run_command({'CommandLine': command, 'Cwd': str(repo)}, '', [str(repo)])):
             assert decision.get('decision') == 'deny' and 'OS/TIER-1 PROTECTION' in decision['reason'], command
             assert 'l1_orders.txt' in decision['reason'] and 'l1_launcher.py' in decision['reason']
-    assert (hpm.peer_command_decision(team_cmd('finish', other, '--merge'), str(other)) or {})['decision'] == 'force_ask'
+    assert hpm.peer_command_decision(team_cmd('finish', other, '--merge'), str(other)) is None
+    assert (hpm.peer_command_decision(
+        team_cmd('finish', other, '--merge', '--allow-red-line-change'), str(other)) or {})['decision'] == 'force_ask'
 
 
 def test_sc04_flaky_test_passes_on_retry_with_warning_and_no_cache(tmp_path):

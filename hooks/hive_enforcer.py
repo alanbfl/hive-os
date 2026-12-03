@@ -21,6 +21,7 @@ try:
         DEBATE_RECORD_REASON, debate_record_shell_violation, is_debate_record, is_protected_path, is_ssh_path,
         is_team_branch_writable, legacy_launcher_violation, peer_command_decision)
     from hive_deploy_gate import deploy_command_decision
+    from hive_deploy_safety import park_or_ask
     from hive_worktree_guard import edit_lock_decision, evidence_file_decision, evidence_shell_violation
     from hive_order_gates import (
         CANONICAL_AST_CHECKER, CODE_DICTATION_REASON, CODE_DICTATION_REGEXES, ORDERS_FILE_NAME, VARIANT_D_ELEMENTS,
@@ -379,7 +380,8 @@ def check_run_command(args, transcript_path, workspace_paths=None):
 
     # Terminal Sterilization: no redirection to code, no inline file writers, no raw python/node (except pytest).
     # The sanctioned `Get-Content orders | claude -p ...` pipeline carries none of these tokens and passes through.
-    sterilization = check_terminal_sterilization(raw_cmdline) or deploy_command_decision(raw_cmdline, args.get("Cwd"))
+    sterilization = (check_terminal_sterilization(raw_cmdline)
+                     or deploy_command_decision(raw_cmdline, args.get("Cwd"), fallback_cwd=default_cwd))
     if sterilization:
         return sterilization
     peer = (debate_record_shell_violation(raw_cmdline) or evidence_shell_violation(raw_cmdline)
@@ -419,23 +421,25 @@ def process_pre_tool(payload):
     target_file = str(args.get("TargetFile") or args.get("Path") or "")
 
     # 1. TERMINAL LAYER
+    workspace_paths = payload.get("workspacePaths")
+    cwd_hint = str(args.get("Cwd") or (workspace_paths[0] if isinstance(workspace_paths, list) and workspace_paths else "") or "")
     if tool_name == "run_command":
-        decision = check_run_command(args, payload.get("transcriptPath", ""), payload.get("workspacePaths"))
+        decision = check_run_command(args, payload.get("transcriptPath", ""), workspace_paths)
         if decision:
-            return decision
+            return park_or_ask(decision, cwd_hint)
 
     # 2. DYNAMIC LAYER
     code_content = incoming_content(args)
     if code_content:
         decision = check_dynamic_rules(target_file, code_content)
         if decision:
-            return decision
+            return park_or_ask(decision, cwd_hint)
 
     # 3. HARDCODED LAYER
     if tool_name in WRITE_TOOLS:
         decision = check_file_write(tool_name, target_file, args)
         if decision:
-            return decision
+            return park_or_ask(decision, cwd_hint or os.path.dirname(target_file))
 
     return {"decision": "allow"}
 

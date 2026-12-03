@@ -131,11 +131,12 @@ def test_sc01_recall_identity_is_peer_team_default(tmp_path):
     assert hive_recall.L0_IDENTITY + '\n' + hive_recall.L0_HARD_CONSTRAINTS in recall_message(tmp_path / 'absent')
 
 def test_sc01_finish_merge_after_force_ask_records_top15_lesson(repo, tmp_path):
-    '''SC-01: finish --merge stops at force_ask, then merges team/* into main after Arbiter PASS with a live lesson.'''
+    '''SC-01: clean finish --merge passes hook (red-line flag stops at force_ask), then merges after Arbiter PASS.'''
     branch = relay_commit(repo, 'ship')
     hive_team.start_session(str(repo), 'autonomous', max_rounds=4)
-    gate = (run_cmd(team_cmd('finish', repo, '--merge', '--json'), repo) or {})
-    assert gate['decision'] == 'force_ask' and gate['reason'].startswith(hpm.MERGE_REASON)
+    assert run_cmd(team_cmd('finish', repo, '--merge', '--json'), repo) is None
+    rl_gate = (run_cmd(team_cmd('finish', repo, '--merge', '--allow-red-line-change'), repo) or {})
+    assert rl_gate['decision'] == 'force_ask' and rl_gate['reason'].startswith(hpm.RED_LINE_REASON)
     arbiter, live = Recorder(PASS_REPORT), tmp_path / 'hive'
     record_fresh_review(repo)
     code, result = hive_team.finish_team_branch(str(repo), merge=True, lesson_topic='merge-gate',
@@ -235,13 +236,14 @@ def test_sc03_finish_on_protected_branch_exits_2(repo, capsys, base):
     assert gate['decision'] == 'deny' and hpm.MERGE_SAFETY_REASON in gate['reason']
 
 def test_sc03_dirty_merge_refused_and_force_ask_in_autonomous(repo, brief):
-    '''SC-03: an active autonomous session still force_asks finish --merge, and a dirty tree refuses the merge.'''
+    '''SC-03: an active autonomous session allows clean finish --merge, force_asks red-line changes, and refuses dirty trees.'''
     branch = relay_commit(repo, 'dirty')
     hive_team.start_session(str(repo), 'autonomous', max_rounds=6)
     assert hpm.is_autonomous_active(str(repo))
     assert run_cmd(team_cmd('discuss', repo, '--brief', brief, '--allow-edits'), repo) is None
-    gate = (run_cmd(team_cmd('finish', repo, '--merge'), repo) or {})
-    assert gate['decision'] == 'force_ask' and 'even inside an active autonomous session' in gate['reason']
+    assert run_cmd(team_cmd('finish', repo, '--merge'), repo) is None
+    gate = (run_cmd(team_cmd('finish', repo, '--merge', '--allow-red-line-change'), repo) or {})
+    assert gate['decision'] == 'force_ask' and gate['reason'].startswith(hpm.RED_LINE_REASON)
     (repo / 'src' / 'app.py').write_text('VALUE = 9\n', encoding='ascii')
     main_before, arbiter = git(repo, 'rev-parse', 'main'), Recorder(PASS_REPORT)
     with pytest.raises(hive_team.TeamError) as caught:

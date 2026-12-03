@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from typing import Optional
+from typing import Optional, Sequence
 
 RAW_DEPLOY_TOKEN_RE = re.compile(
     r'\b(?:ssh|scp|sftp|plink|pscp|psftp|pct|qm|wrangler|supabase|systemctl|docker|docker-compose|rsync|'
@@ -163,3 +163,28 @@ def match_deploy_glob(token: str, is_head: bool = False) -> Optional[str]:
         if fnmatch.fnmatchcase(candidate, base):
             return candidate
     return None
+
+
+TRANSFER_VAL_FLAGS = frozenset(('-f', '-p', '-i', '-o', '-c', '-l', '-s', '-j', '-d', '-e', '--rsh', '--exclude',
+                                '--include', '--port', '--bwlimit', '--chmod', '--chown'))
+
+
+def has_relative_local_path(args: Sequence[str]) -> bool:
+    '''True when a transfer command (scp/pscp/rsync) passes a relative local path argument.'''
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg == '--':
+            continue
+        if arg.startswith('-'):
+            low = arg.lower()
+            if '=' not in low and low in TRANSFER_VAL_FLAGS:
+                skip = True
+            continue
+        if REMOTE_RSYNC_RE.match(arg) and not WIN_DRIVE_RE.match(arg):
+            continue
+        if not (arg.startswith(('/', '~')) or WIN_DRIVE_RE.match(arg)):
+            return True
+    return False

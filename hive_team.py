@@ -105,14 +105,17 @@ def save_session(workspace: str, state: dict) -> dict:
     hive_rate_limit.write_json_atomic(Path(workspace) / SESSION_RELATIVE, state, prefix='.team-')
     return state
 
-def new_state(mode: str, branch: Optional[str], max_rounds: int) -> dict:
+def new_state(mode: str, branch: Optional[str], max_rounds: int, no_freeze: bool = False) -> dict:
     stamp = now_iso()
-    return {'mode': mode, 'status': STATUS_ACTIVE, 'branch': branch, 'max_rounds': max_rounds, 'current_round': 0,
-            'consecutive_same_errors': 0, 'last_error_sig': '', 'claude_session_id': None, 'started_at': stamp,
-            'updated_at': stamp, 'debate_log': []}
+    state = {'mode': mode, 'status': STATUS_ACTIVE, 'branch': branch, 'max_rounds': max_rounds, 'current_round': 0,
+             'consecutive_same_errors': 0, 'last_error_sig': '', 'claude_session_id': None, 'started_at': stamp,
+             'updated_at': stamp, 'debate_log': []}
+    if no_freeze:
+        state['no_freeze'] = True
+    return state
 
 def start_session(workspace: str, mode: str, max_rounds: Optional[int] = None,
-                  instruction: Optional[str] = None) -> dict:
+                  instruction: Optional[str] = None, no_freeze: bool = False) -> dict:
     '''Starts an ACTIVE session; an explicit max_rounds wins over the round cap parsed from instruction.'''
     root = require_workspace(workspace)
     if mode not in MODES:
@@ -123,7 +126,7 @@ def start_session(workspace: str, mode: str, max_rounds: Optional[int] = None,
         raise TeamError('max_rounds must be a positive integer, got %d' % rounds)
     branch = require_team_branch(root, 'autonomous mode') if mode == 'autonomous' else current_branch(root)
     hive_rate_limit.clear_manual_or_expired_quota(hive_rate_limit.resolve_quota_path())
-    return save_session(str(root), new_state(mode, branch, rounds))
+    return save_session(str(root), new_state(mode, branch, rounds, no_freeze=no_freeze))
 
 def stop_session(workspace: str, reason: Optional[str] = None) -> Optional[dict]:
     '''Sets status STOPPED; returns None (no-op) when no session exists.'''
@@ -361,6 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument('--mode', required=True, choices=MODES)
     start.add_argument('--max-rounds', type=int, default=None)
     start.add_argument('--parse-instruction', default=None)
+    start.add_argument('--no-freeze', action='store_true')
     add_command(actions, 'status')
     add_command(actions, 'stop').add_argument('--reason', default=None)
     discuss = add_command(sub, 'discuss')
@@ -374,7 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ('--mode', '--topic', '--conversation', '--transcript'):
         discuss.add_argument(flag, default=None)
     finish = add_command(sub, 'finish')
-    for flag in ('--allow-test-deletion', '--merge'):
+    for flag in ('--allow-test-deletion', '--allow-red-line-change', '--merge'):
         finish.add_argument(flag, action='store_true')
     for flag in ('--base', '--lesson-topic', '--lesson-text', '--override-disagreement'):
         finish.add_argument(flag, default=None)
@@ -410,10 +414,13 @@ def run(args: argparse.Namespace) -> Tuple[int, dict]:
                             allow_test_deletion=args.allow_test_deletion, **extra)
     if args.command == 'finish':
         extra = {} if args.override_disagreement is None else {'override_disagreement': args.override_disagreement}
+        if args.allow_red_line_change:
+            extra['allow_red_line_change'] = True
         return finish_team_branch(args.workspace, args.merge, args.base, args.lesson_topic, args.lesson_text,
                                   args.lesson_source, allow_test_deletion=args.allow_test_deletion, **extra)
     if args.action == 'start':
-        return EXIT_OK, start_session(args.workspace, args.mode, args.max_rounds, args.parse_instruction)
+        start_extra = {'no_freeze': True} if args.no_freeze else {}
+        return EXIT_OK, start_session(args.workspace, args.mode, args.max_rounds, args.parse_instruction, **start_extra)
     if args.action == 'stop':
         return EXIT_OK, stop_session(args.workspace, args.reason) or {'status': 'NO_SESSION'}
     return EXIT_OK, load_session(str(require_workspace(args.workspace))) or {'status': 'NO_SESSION'}

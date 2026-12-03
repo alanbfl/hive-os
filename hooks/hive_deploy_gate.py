@@ -19,12 +19,15 @@ import subprocess
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from hive_common import deny
+from hive_deploy_safety import (
+    has_snapshot_entry, irreversible_remote_reason, is_pre_snapshot_line, is_safety_line, park_or_ask,
+    record_snapshot_line)
 from hive_order_gates import (
     DESTRUCTIVE_REMEDIATION_REGEX, REMOTE_ROLLBACK_FIELDS, REMOTE_STRATEGIES, SCENARIO_PLACEHOLDERS,
     block_texts, remote_rollback_fields)
 from hive_peer_mode import ORDER_HASH_FILE, SESSION_RELATIVE, git_root, load_active_session, load_order_hash as _peer_load_order_hash, read_order
 from hive_shell_lex import classify_commands
-from hive_ssh_probe import ssh_probe_decision
+from hive_ssh_probe import resolve_hive_root, ssh_probe_decision
 
 DEPLOY_PLAN_RELATIVE = os.path.join('.scratchpad', 'deploy_plan.md')
 DEPLOY_GATE_HEAD = 'PEER TEAM REMOTE DEPLOY GATE: '
@@ -160,8 +163,28 @@ def verify_dir_binding(explicit_cwd: str, meta: Dict[str, str], dir_dependent: b
     return None
 
 
-def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None) -> Optional[Dict[str, str]]:
-    '''Gates mutating remote deploy commands on an Opus-approved exact-line deploy_plan.md plus Alan force_ask.'''
+def _resolve_plan_cwd(explicit_cwd: Optional[str], fallback_cwd: Optional[str], dir_dep: bool,
+                      verbs: str) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
+    if explicit_cwd and os.path.isdir(explicit_cwd):
+        return explicit_cwd, None
+    if dir_dep:
+        return None, deny(DEPLOY_GATE_HEAD + 'pass explicit Cwd pointing to the workspace holding '
+                          + DEPLOY_PLAN_RELATIVE + ' before running remote deploy command (%s).' % verbs)
+    if fallback_cwd and os.path.isdir(fallback_cwd):
+        return fallback_cwd, None
+    if not explicit_cwd and not fallback_cwd:
+        hive_root = str(resolve_hive_root())
+        if os.path.isfile(os.path.join(hive_root, DEPLOY_PLAN_RELATIVE)):
+            return hive_root, None
+    return None, deny(DEPLOY_GATE_HEAD + 'pass explicit Cwd pointing to the workspace holding '
+                      + DEPLOY_PLAN_RELATIVE + ' before running remote deploy command (%s).' % verbs)
+
+
+def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None, *,
+                            fallback_cwd: Optional[str] = None,
+                            allow_autonomous: bool = True) -> Optional[Dict[str, str]]:
+    '''Gates mutating remote deploy commands on Opus-approved exact-line deploy_plan.md, R2 rollback, snapshot ledger
+    and Class A-E irreversible stop list; reversible approved L0 deploys and allowlisted SSH probes pass autonomously.'''
     raw = str(raw_cmdline or '')
     info: Dict[str, Any] = classify_commands(raw)
     kind = str(info.get('kind') or 'NONE')
@@ -172,20 +195,23 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
     if kind in ('DENY_ENCODED', 'DENY_ENV'):
         return deny(DEPLOY_GATE_HEAD + str(info['detail']) + '.')
     if kind == 'DYNAMIC_FORCE_ASK':
-        return {'decision': 'force_ask', 'reason': DYNAMIC_ASK_HEAD + str(info['detail'])
-                + '. Verify carefully before allowing.'}
+        ask = {'decision': 'force_ask', 'reason': DYNAMIC_ASK_HEAD + str(info['detail'])
+               + '. Verify carefully before allowing.'}
+        return park_or_ask(ask, explicit_cwd or fallback_cwd) if allow_autonomous else ask
     single_ssh: Optional[Sequence[str]] = info.get('single_ssh_tokens')
     if single_ssh:
-        probe = ssh_probe_decision(single_ssh)
+        probe = ssh_probe_decision(single_ssh, allow_autonomous=allow_autonomous)
         if probe is not None:
-            return probe
+            return None if (allow_autonomous and probe.get('decision') == 'allow') else probe
     verbs = str(info.get('detail') or 'remote deploy')
-    if not explicit_cwd or not os.path.isdir(explicit_cwd):
-        return deny(DEPLOY_GATE_HEAD + 'pass explicit Cwd pointing to the workspace holding '
-                    + DEPLOY_PLAN_RELATIVE + ' before running remote deploy command (%s).' % verbs)
-    found = find_deploy_plan_workspace(explicit_cwd)
+    commands = info.get('commands') or []
+    dir_dep = any(bool(item.get('dir_dependent')) for item in commands if isinstance(item, dict))
+    search_cwd, cwd_err = _resolve_plan_cwd(explicit_cwd, fallback_cwd, dir_dep, verbs)
+    if cwd_err or not search_cwd:
+        return cwd_err
+    found = find_deploy_plan_workspace(search_cwd)
     if found is None:
-        return deny(DEPLOY_GATE_HEAD + 'no ' + DEPLOY_PLAN_RELATIVE + ' found from Cwd ' + explicit_cwd
+        return deny(DEPLOY_GATE_HEAD + 'no ' + DEPLOY_PLAN_RELATIVE + ' found from Cwd ' + search_cwd
                     + ' for command (%s). Draft .scratchpad/deploy_plan.md and run hive_team.py discuss --order with --model opus.'
                     % verbs)
     plan_ws, plan_path = found
@@ -208,9 +234,7 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
     if '\n' in normalized_cmd or normalized_cmd not in approved_lines:
         return deny(DEPLOY_GATE_HEAD + 'command does not match any exact stripped line in <deploy_commands> of '
                     + plan_path + '.')
-    commands = info.get('commands') or []
-    dir_dep = any(bool(item.get('dir_dependent')) for item in commands if isinstance(item, dict))
-    bind_err = verify_dir_binding(explicit_cwd, extract_plan_meta(canonical), dir_dep, plan_ws=plan_ws)
+    bind_err = verify_dir_binding(search_cwd, extract_plan_meta(canonical), dir_dep, plan_ws=plan_ws)
     if bind_err:
         return deny(DEPLOY_GATE_HEAD + bind_err)
     session = load_active_session(plan_ws)
@@ -223,12 +247,29 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
         return deny(DEPLOY_GATE_HEAD + 'approval check failed (%s).' % type(exc).__name__)
     if not approved:
         return deny(DEPLOY_GATE_HEAD + str(reason) + ' (plan ' + plan_path + ', order_sha256 ' + expected_sha + ').')
+    irrev = irreversible_remote_reason(normalized_cmd, rb_fields)
+    if irrev:
+        ask = {'decision': 'force_ask', 'reason': (
+            'IRREVERSIBLE REMOTE ACTION (%s): %s. Confirm exact command: %s' % (irrev, plan_path, normalized_cmd))}
+        return park_or_ask(ask, plan_ws) if allow_autonomous else ask
+    strategy = rb_fields.get('STRATEGY', '').strip("`' ").upper()
+    if strategy == 'AUTO_SNAPSHOT':
+        pre_snap = rb_fields.get('PRE_SNAPSHOT', '').strip()
+        if is_pre_snapshot_line(normalized_cmd, rb_fields):
+            if allow_autonomous:
+                record_snapshot_line(plan_ws, expected_sha, normalized_cmd)
+        elif not is_safety_line(normalized_cmd, rb_fields) and not has_snapshot_entry(plan_ws, expected_sha, pre_snap):
+            ask = {'decision': 'force_ask', 'reason': (
+                'AUTO_SNAPSHOT PRE-CHECK: run PRE_SNAPSHOT before mutating commands (%s): %s' % (plan_path, pre_snap))}
+            return park_or_ask(ask, plan_ws) if allow_autonomous else ask
+    if allow_autonomous:
+        return None
     return {
         'decision': 'force_ask',
         'reason': (
             'PEER TEAM REMOTE DEPLOY APPROVAL: Opus approved %s (sha256 %s, STRATEGY=%s, ROLLBACK_CMD=%s). '
             'Confirm exact command: %s' % (
-                plan_path, expected_sha[:12], rb_fields.get('STRATEGY', '').strip(),
+                plan_path, expected_sha[:12], strategy,
                 rb_fields.get('ROLLBACK_CMD', '').strip()[:120], normalized_cmd)
         ),
     }
@@ -236,7 +277,7 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
 
 def l1_bash_deploy_decision(raw_cmdline: str, cwd: Optional[str] = None) -> str:
     '''Adapter for Claude Code PreToolUse (Bash / PowerShell): blocks every deny and force_ask (exit 2).'''
-    decision = deploy_command_decision(raw_cmdline, cwd)
+    decision = deploy_command_decision(raw_cmdline, cwd, allow_autonomous=False)
     if decision is None:
         return ''
     reason = str(decision.get('reason') or 'remote deploy or unverifiable dynamic command blocked in Claude')

@@ -198,6 +198,7 @@ GLOBAL_PROJECT = 'GLOBAL'
 MAX_PROJECT_RULES = 15
 MAX_GLOBAL_RULES = 10
 MAX_LIVE_BYTES = 2048
+MAX_ALL_PROJECTS_LIVE_BYTES = MAX_LIVE_BYTES - 1
 LIVE_FORMATS = ('text', 'json')
 LIVE_HEADER_LINE = '[HIVE LIVE MEMORY (Top-15, ALAN pinned)]'
 PROJECT_RE = re.compile(r'[^A-Z0-9_-]+')
@@ -308,9 +309,36 @@ def _prune(entries: List[LiveLesson], project: str, date: str) -> List[str]:
     return records
 
 
+def _render_live_bytes(entries: Sequence[LiveLesson]) -> int:
+    if not entries:
+        return 0
+    indexed = list(enumerate(entries))
+    pinned = [p for p in indexed if p[1].source == PINNED_SOURCE]
+    others = [p for p in indexed if p[1].source != PINNED_SOURCE]
+    ordered = (sorted(pinned, key=lambda pair: (pair[1].date, pair[0]), reverse=True)
+               + sorted(others, key=lambda pair: (pair[1].date, pair[0]), reverse=True))
+    lines = [LIVE_HEADER_LINE] + [item.to_brief_line() for _, item in ordered]
+    return len('\n'.join(lines).encode('ascii'))
+
+
+def _prune_by_bytes(entries: List[LiveLesson], date: str,
+                    max_bytes: int = MAX_ALL_PROJECTS_LIVE_BYTES) -> List[str]:
+    '''Moves oldest non-ALAN entries across all projects to cold archive until all-project view fits max_bytes.'''
+    records: List[str] = []
+    while _render_live_bytes(entries) > max_bytes:
+        candidates = [(item.date, index) for index, item in enumerate(entries) if item.source != PINNED_SOURCE]
+        if not candidates:
+            raise LedgerError('ALAN pinned rules exceed live memory byte budget (%d > %d)' % (
+                _render_live_bytes(entries), max_bytes))
+        victim = entries.pop(min(candidates)[1])
+        records.append(f'[PRUNED_BUDGET] {date} {victim.to_line()}')
+    return records
+
+
 def record_live_lesson(project: str, topic: str, source: str, lesson: str,
-                       root: Optional[Path] = None, today: Optional[str] = None) -> dict:
-    '''Adds or fuses one live rule keyed by (project, topic); an ALAN pin survives fusion.'''
+                       root: Optional[Path] = None, today: Optional[str] = None,
+                       dry_run: bool = False, max_total_bytes: Optional[int] = None) -> dict:
+    '''Adds or fuses one live rule keyed by (project, topic); optional max_total_bytes prunes oldest non-ALAN rules.'''
     date = _today(today)
     entry = LiveLesson(normalize_project(project), normalize_topic(topic), normalize_source(source), date,
                        normalize_lesson(lesson))
@@ -329,8 +357,11 @@ def record_live_lesson(project: str, topic: str, source: str, lesson: str,
         records.append(f'[SUPERSEDED] {date} {previous.to_line()}')
         action = 'FUSED'
     pruned = _prune(entries, entry.project, date)
-    _write_live(entries, root)
-    _archive_cold(records + pruned, root)
+    if max_total_bytes is not None:
+        pruned += _prune_by_bytes(entries, date, max_bytes=max_total_bytes)
+    if not dry_run:
+        _write_live(entries, root)
+        _archive_cold(records + pruned, root)
     return {'action': action, 'project': entry.project, 'topic': entry.topic,
             'active_count': sum(1 for item in entries if item.project == entry.project),
             'pruned_count': len(pruned)}

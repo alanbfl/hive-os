@@ -72,13 +72,15 @@ def load_verifiers(workspace: Path) -> dict:
 
 
 def record_lesson(root: Path, topic: Optional[str], text: Optional[str], source: str,
-                  live_root: Optional[Path]) -> Optional[dict]:
+                  live_root: Optional[Path], dry_run: bool = False) -> Optional[dict]:
     if not topic or not text:
         return None
     import lessons_manager
+    project_root = hive_team_worktree.primary_root(root)
     try:
-        return lessons_manager.record_live_lesson(lessons_manager.normalize_project(root.name), topic, source, text,
-                                                  root=live_root)
+        return lessons_manager.record_live_lesson(
+            lessons_manager.normalize_project(project_root.name), topic, source, text,
+            root=live_root, dry_run=dry_run, max_total_bytes=lessons_manager.MAX_ALL_PROJECTS_LIVE_BYTES)
     except lessons_manager.LedgerError as exc:
         raise TeamError('finish lesson rejected: %s' % exc) from exc
 
@@ -138,9 +140,11 @@ def run_suite(root: str, base: str, allow_test_deletion: bool) -> dict:
     return live_import('hive_suite', Path(root).resolve()).run_suite(root, base, allow_test_deletion)
 
 
-def gate_review(root: Path, base: str, override: Optional[str], result: dict) -> Optional[Tuple[int, dict]]:
+def gate_review(root: Path, base: str, override: Optional[str], result: dict,
+                allow_red_line_change: bool = False) -> Optional[Tuple[int, dict]]:
     '''Merge gate that runs before any verifier. Returns a failure (code, result) or None when approved by Lane A
-    (FRESH read-only AGREE with non-False hunk_citations_verified), Lane B (four guards) or an Alan override.'''
+    (FRESH read-only AGREE with non-False hunk_citations_verified), Lane B (four guards) or an Alan override;
+    red-line security files always require allow_red_line_change.'''
     host = team()
     review, verdict, edit_round = latest_review(root, True)
     last = (fresh_entries(root, True)[1] or [{}])[-1]
@@ -149,6 +153,13 @@ def gate_review(root: Path, base: str, override: Optional[str], result: dict) ->
     def fail(code: str, detail: Optional[str] = None) -> Tuple[int, dict]:
         extra = {} if detail is None else {'detail': detail}
         return host.EXIT_FAIL, dict(result, verdict=code, exit_code=host.EXIT_FAIL, **extra)
+
+    def red_line_check() -> Optional[Tuple[int, dict]]:
+        diff = hive_team_worktree.inspect_diff(root, base)
+        if diff.get('red_line_change') and not allow_red_line_change:
+            return fail('RED_LINE_CHANGE', 'red-line security gate files touched require --allow-red-line-change: %s' % (
+                ', '.join(diff['red_line_files'][:10])))
+        return None
     if review == 'FRESH' and verdict == 'AGREE' and not edit_round:
         if last.get('hunk_citations_verified') is False:
             return fail('HOLLOW_REVIEW', 'latest read-only review lacks verified hunk citations')
@@ -157,17 +168,20 @@ def gate_review(root: Path, base: str, override: Optional[str], result: dict) ->
                 fresh_entries(root, True)[1], head_tree(root)):
             return fail('SECURITY_ARCH', 'verifier or security files touched need a latest Opus read-only AGREE: %s' % (
                 ', '.join(diff['hive_security_files'][:10])))
-        return None
+        return red_line_check()
     ok, code, detail = hive_team_audit.lane_b_eligible(root, base)
     if ok:
         result.update(lane='B')
-        return None
+        return red_line_check()
     if code != 'LANE_B_NOT_APPLICABLE':
         return fail(code, detail)
     if review != 'FRESH':
         return fail('NO_PEER_DEBATE' if review == 'NONE' else 'STALE_PEER_REVIEW')
     if not override:
         return fail('PEER_DISAGREEMENT', disagreement_detail(verdict, edit_round))
+    rl = red_line_check()
+    if rl is not None:
+        return rl
     result.update(override_disagreement=override, overridden_verdict=verdict)
     return None
 
@@ -178,12 +192,13 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
                        lesson_source: str = 'TEAM_DEBATE', arbiter: Optional[Arbiter] = None,
                        live_root: Optional[Path] = None, allow_test_deletion: bool = False,
                        suite_runner: Optional[SuiteRunner] = None,
-                       override_disagreement: Optional[str] = None) -> Tuple[int, dict]:
+                       override_disagreement: Optional[str] = None,
+                       allow_red_line_change: bool = False) -> Tuple[int, dict]:
     '''Verifies a team/* branch against its base, records an optional live lesson and merges only on merge. merge
     first needs a clean working tree outside .scratchpad/ and peer approval (NO_PEER_DEBATE, STALE_PEER_REVIEW,
-    PEER_DISAGREEMENT, HOLLOW_REVIEW or a Lane B code otherwise), so unreviewed branch code never executes. Then any
-    change runs the Arbiter, the Test-Count Ratchet and test integrity (unless allow_test_deletion) and the
-    full-repo suite; a FAIL never merges. override_disagreement (Alan's reason) lets only a FRESH non-AGREE or
+    PEER_DISAGREEMENT, HOLLOW_REVIEW, RED_LINE_CHANGE or a Lane B code otherwise), so unreviewed branch code never
+    executes. Then any change runs the Arbiter, the Test-Count Ratchet and test integrity (unless allow_test_deletion)
+    and the full-repo suite; a FAIL never merges. override_disagreement (Alan's reason) lets only a FRESH non-AGREE or
     edit-round review merge.'''
     host = team()
     root = require_workspace(workspace)
@@ -203,7 +218,7 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
     changed, files = all_changed_files(root, base), changed_code_files(root, base)
     result: Dict[str, object] = {'branch': branch, 'base_branch': base, 'merged': False, 'expectation_changes': []}
     if merge:
-        failure = gate_review(root, base, override, result)
+        failure = gate_review(root, base, override, result, allow_red_line_change=allow_red_line_change)
         if failure:
             return failure
     else:
@@ -235,12 +250,20 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
                   skipped_count=suite.get('skipped_count', 0))
     if suite.get('verdict') not in ('PASS', 'NONE', 'SKIPPED'):
         return host.EXIT_FAIL, dict(result, verdict='SUITE_FAILED', exit_code=host.EXIT_FAIL)
-    if result.get('override_disagreement'):
-        result['override_lesson'] = record_override(root, str(override), str(result['overridden_verdict']), live_root)
     stat = git_lines(root, 'diff', '--stat', base + '...HEAD') + git_lines(root, 'diff', '--stat', 'HEAD')
     result.update(changed_files=files, diff_stat='\n'.join(stat[:host.DIFF_STAT_LINES]), arbiter_findings=[],
-                  arbiter='PASS' if files else 'SKIPPED',
-                  lesson_recorded=record_lesson(root, lesson_topic, lesson_text, lesson_source, live_root))
+                  arbiter='PASS' if files else 'SKIPPED')
+    # Dry-run lesson budget validation before merging so an invalid or over-budget lesson never merges.
+    record_lesson(root, lesson_topic, lesson_text, lesson_source, live_root, dry_run=True)
     if not merge:
+        result['lesson_recorded'] = record_lesson(root, lesson_topic, lesson_text, lesson_source, live_root)
         return host.EXIT_OK, dict(result, verdict='READY_FOR_MERGE', exit_code=host.EXIT_OK)
-    return merge_into_base(root, branch, base, result)
+    code, merged_result = merge_into_base(root, branch, base, result)
+    if code == host.EXIT_OK and merged_result.get('merged'):
+        if merged_result.get('override_disagreement'):
+            merged_result['override_lesson'] = record_override(
+                root, str(override), str(merged_result['overridden_verdict']), live_root)
+        merged_result['lesson_recorded'] = record_lesson(root, lesson_topic, lesson_text, lesson_source, live_root)
+    else:
+        merged_result['lesson_recorded'] = None
+    return code, merged_result

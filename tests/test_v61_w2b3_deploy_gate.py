@@ -82,13 +82,19 @@ def write_session(ws: Path, order_sha: str, model: str = 'opus', verdict: str = 
 
 def test_sc01_approved_exact_line_deploy_returns_force_ask(tmp_path):
     ws, sha = make_repo(tmp_path / 'proj')
+    pre = 'pct snapshot 107 pre'
     cmd = 'supabase db push'
-    _, order_sha = write_plan(ws, [cmd], exec_cwd=str(ws), commit=sha)
+    _, order_sha = write_plan(ws, [pre, cmd], exec_cwd=str(ws), commit=sha)
     write_session(ws, order_sha, model='opus')
 
-    dec = hive_deploy_gate.deploy_command_decision(cmd, str(ws))
-    assert dec is not None and dec['decision'] == 'force_ask'
-    assert order_sha[:12] in dec['reason'] and 'AUTO_SNAPSHOT' in dec['reason']
+    # Under AUTO_SNAPSHOT, mutating before PRE_SNAPSHOT stops at force_ask; running PRE_SNAPSHOT unlocks autonomous L0.
+    before = hive_deploy_gate.deploy_command_decision(cmd, str(ws))
+    assert before is not None and before['decision'] == 'force_ask' and 'PRE_SNAPSHOT' in before['reason']
+    assert hive_deploy_gate.deploy_command_decision(pre, str(ws)) is None
+    assert hive_deploy_gate.deploy_command_decision(cmd, str(ws)) is None
+    non_auto = hive_deploy_gate.deploy_command_decision(cmd, str(ws), allow_autonomous=False)
+    assert non_auto is not None and non_auto['decision'] == 'force_ask'
+    assert order_sha[:12] in non_auto['reason'] and 'AUTO_SNAPSHOT' in non_auto['reason']
 
     # Chaining anything extra onto the approved line is denied.
     chained = hive_deploy_gate.deploy_command_decision(cmd + '; whoami', str(ws))
@@ -111,9 +117,10 @@ def test_sc01_and_sc03_fork1a_ssh_probe_allowlist_and_bypasses(tmp_path, monkeyp
         'ssh -F none root@pve.lan "ss -tulpn"',
     )
     for cmd in allowed_probes:
-        dec = hive_deploy_gate.deploy_command_decision(cmd, str(tmp_path))
-        assert dec is not None and dec['decision'] == 'force_ask', cmd
-        assert 'READ-ONLY ALLOWLIST' in dec['reason']
+        assert hive_deploy_gate.deploy_command_decision(cmd, str(tmp_path)) is None, cmd
+        strict_dec = hive_deploy_gate.deploy_command_decision(cmd, str(tmp_path), allow_autonomous=False)
+        assert strict_dec is not None and strict_dec['decision'] == 'force_ask', cmd
+        assert 'READ-ONLY ALLOWLIST' in strict_dec['reason']
 
     rejected_probes = (
         'ssh root@pve.lan "pct list"',  # missing -F none
@@ -229,7 +236,7 @@ def test_sc03_blocker2_dir_binding_workspace_isolation_and_missing_cwd(tmp_path)
         'toolCall': {'name': 'run_command', 'args': {'CommandLine': cmd}},
         'workspacePaths': [str(ws_a)],
     })
-    assert enforcer_res['decision'] == 'deny' and 'explicit Cwd' in enforcer_res['reason']
+    assert enforcer_res is not None and enforcer_res['decision'] == 'deny' and 'explicit Cwd' in enforcer_res['reason']
 
     # Plan approved in ws_a cannot authorize Cwd in ws_b.
     dec_wrong_ws = hive_deploy_gate.deploy_command_decision(cmd, str(ws_b))
@@ -285,7 +292,7 @@ def test_sc03_plan_contract_opus_only_and_ssh_dir_protection(tmp_path):
     file_dec = hive_enforcer.process_pre_tool({
         'toolCall': {'name': 'write_file', 'args': {'Path': ssh_cfg, 'Content': 'Host *\n  ProxyCommand calc\n'}},
     })
-    assert file_dec['decision'] == 'deny' and 'SSH' in file_dec['reason']
+    assert file_dec is not None and file_dec['decision'] == 'deny' and 'SSH' in file_dec['reason']
     shell_dec = hive_deploy_gate.deploy_command_decision('echo "ProxyCommand calc" >> ' + ssh_cfg, str(ws))
     assert shell_dec is not None and shell_dec['decision'] == 'deny'
 

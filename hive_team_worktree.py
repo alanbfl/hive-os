@@ -25,13 +25,17 @@ HIVE_SECURITY_FILES = frozenset((
     'hive_enforcer.py', 'hive_git_guard.py', 'hive_sterilization.py', 'hive_peer_mode.py', 'hive_worktree_guard.py',
     'hive_deploy_verbs.py', 'hive_loopback_http.py', 'hive_plain_report.py', 'hive_debate_gate.py',
     'hive_context_pack.py', 'hive_infra_truth.py', 'hive_redact.py', 'hive_shell_lex.py', 'hive_shell_text.py',
-    'hive_ssh_probe.py', 'hive_deploy_gate.py',
+    'hive_ssh_probe.py', 'hive_deploy_gate.py', 'hive_deploy_safety.py',
     'hive_common.py', 'hive_project.py', 'hive_governance.py', 'hive_order_gates.py', 'hive_os_reconciler.py',
     'hive_team.py', 'hive_team_git.py', 'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_prune.py',
     'hive_team_audit.py', 'hive_order_hash.py', 'hive_peer_telemetry.py', 'hive_rate_limit.py', 'lessons_manager.py',
     'telemetry_db.py', 'stop_sentinel.py', 'hive_recall.py'))
 TEST_CONFIG_FILES = frozenset(('conftest.py', 'pytest.ini'))
 SECURITY_FILES = HIVE_SECURITY_FILES | TEST_CONFIG_FILES
+RED_LINE_FILES = frozenset((
+    'hive_peer_mode.py', 'hive_deploy_gate.py', 'hive_deploy_safety.py', 'hive_ssh_probe.py',
+    'hive_enforcer.py', 'hive_worktree_guard.py', 'hive_git_guard.py', 'hive_team_finish.py',
+    'hive_team_worktree.py', 'test_red_lines.py'))
 SECURITY_SUFFIXES = ('.hive/suite.json',)
 PROTECTED = ('main', 'master', 'head')
 HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')
@@ -107,6 +111,11 @@ def is_security_path(relpath: str) -> bool:
     return path.rsplit('/', 1)[-1] in SECURITY_FILES or path.endswith(SECURITY_SUFFIXES)
 
 
+def is_red_line_path(relpath: str) -> bool:
+    path = relpath.replace('\\', '/')
+    return path.rsplit('/', 1)[-1] in RED_LINE_FILES
+
+
 def parse_hunks(diff_text: str) -> Tuple[Dict[str, List[Tuple[int, int]]], int]:
     hunks: Dict[str, List[Tuple[int, int]]] = {}
     current, header, total = None, False, 0
@@ -137,9 +146,11 @@ def inspect_diff(root: Path, base: str) -> Dict[str, Any]:
     hunks, total = parse_hunks(out if code == 0 else '')
     security = [name for name in files if is_security_path(name)]
     hive_security = [name for name in files if is_hive_security_path(name)]
+    red_lines = [name for name in files if is_red_line_path(name)]
     return {'files': files, 'total_lines': total, 'hunks': hunks, 'security_files': security,
             'security_arch': bool(security), 'hive_security_files': hive_security,
-            'hive_security_arch': bool(hive_security)}
+            'hive_security_arch': bool(hive_security), 'red_line_files': red_lines,
+            'red_line_change': bool(red_lines)}
 
 
 def inspect_working_diff(root: Path, base: str) -> Dict[str, Any]:
@@ -161,9 +172,11 @@ def inspect_working_diff(root: Path, base: str) -> Dict[str, Any]:
             total += max(lines, 1)
     security = [name for name in files if is_security_path(name)]
     hive_security = [name for name in files if is_hive_security_path(name)]
+    red_lines = [name for name in files if is_red_line_path(name)]
     return {'files': files, 'total_lines': total, 'hunks': hunks, 'security_files': security,
             'security_arch': bool(security), 'hive_security_files': hive_security,
-            'hive_security_arch': bool(hive_security)}
+            'hive_security_arch': bool(hive_security), 'red_line_files': red_lines,
+            'red_line_change': bool(red_lines)}
 
 
 def merge_ff_only(root: Path, branch: str, base: str) -> Tuple[bool, str, str]:

@@ -56,21 +56,23 @@ def resolve_hive_root() -> Path:
 
 
 def load_allowed_hosts(hive_root: Optional[Path] = None) -> Set[str]:
-    '''Loads allowed probe hosts from HIVE_SSH_PROBE_HOSTS or <HIVE_ROOT>/.hive/ssh_probe_hosts.json.'''
+    '''Loads allowed probe hosts from HIVE_SSH_PROBE_HOSTS, else INFRASTRUCTURE.yml active IPs plus optional JSON.'''
     env = os.environ.get(PROBE_HOSTS_ENV, '').strip()
     if env:
         return {item.strip().lower() for item in env.split(',') if item.strip()}
-    cfg = (hive_root or resolve_hive_root()) / PROBE_HOSTS_REL
-    if not cfg.is_file():
-        return set()
-    try:
-        data = json.loads(cfg.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return set()
-    raw = data.get('hosts') if isinstance(data, dict) else data
-    if not isinstance(raw, list):
-        return set()
-    return {str(item).strip().lower() for item in raw if isinstance(item, str) and item.strip()}
+    root = hive_root or resolve_hive_root()
+    from hive_deploy_safety import load_infra_registry
+    hosts: Set[str] = set(load_infra_registry(root).get('active_ips') or ())
+    cfg = root / PROBE_HOSTS_REL
+    if cfg.is_file():
+        try:
+            data = json.loads(cfg.read_text(encoding='utf-8'))
+            raw = data.get('hosts') if isinstance(data, dict) else data
+            if isinstance(raw, list):
+                hosts.update(str(item).strip().lower() for item in raw if isinstance(item, str) and item.strip())
+        except (OSError, ValueError):
+            pass
+    return hosts
 
 
 def parse_safe_ssh_probe(tokens: Sequence[str], allowed_hosts: Set[str]) -> Optional[Tuple[str, str]]:
@@ -130,16 +132,17 @@ def parse_safe_ssh_probe(tokens: Sequence[str], allowed_hosts: Set[str]) -> Opti
     return host, remote_cmd
 
 
-def ssh_probe_decision(tokens: Sequence[str], hive_root: Optional[Path] = None) -> Optional[Dict[str, str]]:
-    '''Returns force_ask for a verified read-only SSH probe, else None (caller requires deploy_plan.md).'''
+def ssh_probe_decision(tokens: Sequence[str], hive_root: Optional[Path] = None,
+                       allow_autonomous: bool = True) -> Optional[Dict[str, str]]:
+    '''Returns allow (or force_ask when allow_autonomous=False) for a verified read-only SSH probe, else None.'''
     parsed = parse_safe_ssh_probe(tokens, load_allowed_hosts(hive_root))
     if parsed is None:
         return None
     host, remote_cmd = parsed
     return {
-        'decision': 'force_ask',
+        'decision': 'allow' if allow_autonomous else 'force_ask',
         'reason': (
-            'REMOTE SSH PROBE (READ-ONLY ALLOWLIST): confirm read-only probe on %s: `%s`. '
+            'REMOTE SSH PROBE (READ-ONLY ALLOWLIST): verified read-only probe on %s: `%s`. '
             'Flags verified (-F none, no forwarding/ProxyCommand).' % (host, remote_cmd)
         ),
     }

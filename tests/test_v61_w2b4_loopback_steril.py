@@ -281,11 +281,12 @@ def test_sc12_claude_headless_adapter_blocks_all_deploys_probes_and_dynamic(tmp_
     l1_reason = hive_deploy_gate.l1_bash_deploy_decision(cmd, str(ws))
     assert l1_reason and 'headless block' in l1_reason.lower()
 
-    # Allowlisted read-only SSH probe is force_ask for L0, but blocked for headless Claude.
+    # Allowlisted read-only SSH probe passes autonomously for L0, but stays blocked for headless Claude.
     monkeypatch.setenv(hive_ssh_probe.PROBE_HOSTS_ENV, 'pve.lan')
     probe_cmd = 'ssh -F none root@pve.lan "pct list"'
-    probe_dec = hive_deploy_gate.deploy_command_decision(probe_cmd, str(ws))
-    assert probe_dec is not None and probe_dec['decision'] == 'force_ask'
+    assert hive_deploy_gate.deploy_command_decision(probe_cmd, str(ws)) is None
+    strict_probe = hive_deploy_gate.deploy_command_decision(probe_cmd, str(ws), allow_autonomous=False)
+    assert strict_probe is not None and strict_probe['decision'] == 'force_ask'
     assert hive_deploy_gate.l1_bash_deploy_decision(probe_cmd, str(ws)) != ''
 
     # Dynamic evasion is force_ask for L0, blocked for headless Claude.

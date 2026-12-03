@@ -1,0 +1,282 @@
+'''Deploy safety brick for The Hive Peer Team: registry-driven homelab hosts/guests from INFRASTRUCTURE.yml,
+5-class irreversible remote-action stop list (Classes A-E), AUTO_SNAPSHOT ledger tracking (.scratchpad/deploy_ledger.jsonl),
+and non-freezing autonomous PARKED_FOR_ALAN conversion. Stdlib only.
+'''
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+
+from hive_common import deny
+
+DEPLOY_LEDGER_NAME = 'deploy_ledger.jsonl'
+DEPLOY_LEDGER_REL = os.path.join('.scratchpad', DEPLOY_LEDGER_NAME)
+NO_FREEZE_ENV = 'HIVE_AUTONOMOUS_NO_FREEZE'
+PARKED_HEAD = 'PARKED_FOR_ALAN: '
+PARKED_TAIL = ' Record it in TASKS.md, do not retry, continue with the next task.'
+TOP_KEY_RE = re.compile(r'^([A-Za-z0-9_]+):\s*$')
+ITEM_START_RE = re.compile(r'^(\s+)-\s+([A-Za-z0-9_]+):\s*(.*)$')
+ITEM_FIELD_RE = re.compile(r'^(\s+)([A-Za-z0-9_]+):\s*(.*)$')
+IPV4_RE = re.compile(r'\b\d{1,3}(?:\.\d{1,3}){3}\b')
+SNAPSHOT_NAME_RE = re.compile(r'\b(?:qm|pct)\s+snapshot\s+\d+\s+([A-Za-z0-9_.-]+)', re.IGNORECASE)
+DELSNAPSHOT_RE = re.compile(r'\b(?:qm|pct)\s+delsnapshot\s+(\d+)\s+([A-Za-z0-9_.-]+)', re.IGNORECASE)
+ROLLBACK_RE = re.compile(r'\b(?:qm|pct)\s+rollback\s+(\d+)\b', re.IGNORECASE)
+
+CLASS_C_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ('mkfs', re.compile(r'\bmkfs(?:\.\w+)?\b', re.I)),
+    ('wipefs', re.compile(r'\bwipefs\b', re.I)),
+    ('dd-block-dev', re.compile(r'\bdd\b[^\n]*\bof=/dev/', re.I)),
+    ('sgdisk-zap', re.compile(r'\bsgdisk\b[^\n]*(?:-Z|--zap)\b', re.I)),
+    ('shred', re.compile(r'\bshred\b', re.I)),
+    ('blkdiscard', re.compile(r'\bblkdiscard\b', re.I)),
+    ('zpool-destroy', re.compile(r'\bzpool\s+(?:destroy|labelclear)\b', re.I)),
+    ('zfs-destroy', re.compile(r'\bzfs\s+destroy\b', re.I)),
+    ('lvm-remove', re.compile(r'\b(?:lv|vg|pv)remove\b', re.I)),
+    ('pvesm-remove', re.compile(r'\bpvesm\s+remove\b', re.I)),
+    ('rm-critical-root', re.compile(
+        r'\brm\s+-[A-Za-z]*[rf][A-Za-z]*\s+(?:/(?:\s|$|["\'])|/etc(?:\b|/)|/etc/pve\b|/var/lib/(?:vz|docker)\b)', re.I)),
+)
+CLASS_D_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ('sql-drop', re.compile(r'\bdrop\s+(?:database|schema|table)\b', re.I)),
+    ('sql-truncate', re.compile(r'\btruncate\s+table\b', re.I)),
+    ('supabase-reset', re.compile(r'\bsupabase\s+db\s+reset\b', re.I)),
+    ('redis-flushall', re.compile(r'\bflushall\b', re.I)),
+    ('docker-volume-rm', re.compile(r'\bdocker\s+volume\s+(?:rm|prune)\b', re.I)),
+    ('docker-prune-volumes', re.compile(r'\bdocker\s+system\s+prune\b[^\n]*--volumes\b', re.I)),
+    ('docker-compose-down-v', re.compile(r'\bdocker\s+compose\b[^\n]*\bdown\b[^\n]*(?:\s-[A-Za-z]*v\b|\s--volumes\b)', re.I)),
+)
+CLASS_E_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ('net-ssh-config-write', re.compile(
+        r'(?:>|>>|\b(?:tee|sed\s+-i|mv|cp|rm|truncate)\b)[^\n]*(?:/etc/network/interfaces|authorized_keys|sshd_config)', re.I)),
+    ('ifdown-ifreload', re.compile(r'\b(?:ifdown|ifreload)\b', re.I)),
+    ('ip-link-down', re.compile(r'\bip\s+link\s+set\s+\S+\s+down\b', re.I)),
+    ('firewall-flush', re.compile(r'\biptables\s+-F\b|\bnft\s+flush\b', re.I)),
+    ('core-service-stop', re.compile(
+        r'\bsystemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd|pveproxy|pve-cluster|corosync|networking)\b', re.I)),
+    ('host-shutdown', re.compile(r'\b(?:poweroff|halt)\b|\bshutdown\s+-h\b', re.I)),
+    ('qm-host-escape', re.compile(r'\bqm\s+(?:set|create)\b[^\n]*--(?:hostpci\d*|hookscript|args)\b', re.I)),
+    ('pct-host-mount', re.compile(r'\bpct\s+(?:set|create)\b[^\n]*--mp\d+\s+/(?:etc|\s|,|$)', re.I)),
+)
+
+
+def _scalar(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        return val[1:-1].strip()
+    return val
+
+
+def load_infra_registry(hive_root: Optional[Path] = None) -> Dict[str, Any]:
+    '''Reads active guest IDs, active IPs, proxmox IP, and edge IPs from INFRASTRUCTURE.yml (retired excluded).'''
+    if hive_root is None:
+        from hive_ssh_probe import resolve_hive_root
+        hive_root = resolve_hive_root()
+    path = Path(hive_root) / 'INFRASTRUCTURE.yml'
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path.is_file() else None
+    except OSError:
+        lines = None
+    if lines is None:
+        return {'available': False, 'proxmox_ip': '', 'active_guest_ids': frozenset(),
+                'active_ips': frozenset(), 'edge_ips': frozenset()}
+    proxmox: Dict[str, str] = {}
+    items: Dict[str, List[Dict[str, str]]] = {'lxcs': [], 'vms': []}
+    sec: Optional[str] = None
+    cur: Optional[Dict[str, str]] = None
+    indent = 0
+    for raw in lines:
+        if not raw.strip() or raw.lstrip().startswith('#'):
+            continue
+        if (top := TOP_KEY_RE.match(raw)):
+            sec, cur = top.group(1), None
+        elif sec == 'proxmox_cluster' and (fld := ITEM_FIELD_RE.match(raw)):
+            proxmox[fld.group(2)] = _scalar(fld.group(3))
+        elif sec in items and (st := ITEM_START_RE.match(raw)) and (cur is None or len(st.group(1)) <= indent):
+            cur = {st.group(2): _scalar(st.group(3))}
+            indent = len(st.group(1))
+            items[sec].append(cur)
+        elif sec in items and cur is not None and (fld := ITEM_FIELD_RE.match(raw)) and len(fld.group(1)) > indent:
+            if fld.group(2) in ('id', 'ip', 'name', 'hostname', 'status'):
+                cur[fld.group(2)] = _scalar(fld.group(3))
+    pve_ip = proxmox.get('host_ip', '').strip().lower() if proxmox.get('status', 'active').lower() != 'retired' else ''
+    guest_ids, active_ips, edge_ips = set(), set(), set()
+    if pve_ip:
+        active_ips.add(pve_ip)
+        edge_ips.add(pve_ip)
+    for group in items.values():
+        for node in group:
+            if node.get('status', 'active').lower() == 'retired':
+                continue
+            nid, nip = node.get('id', '').strip(), node.get('ip', '').strip().lower()
+            if nid:
+                guest_ids.add(nid)
+            if nip:
+                active_ips.add(nip)
+                hint = (node.get('name', '') + ' ' + node.get('hostname', '')).lower()
+                if nid == '102' or 'edge' in hint or 'vpn' in hint:
+                    edge_ips.add(nip)
+    return {
+        'available': True, 'proxmox_ip': pve_ip,
+        'active_guest_ids': frozenset(guest_ids),
+        'active_ips': frozenset(active_ips),
+        'edge_ips': frozenset(edge_ips),
+    }
+
+
+def _candidate_views(raw_cmdline: str) -> Tuple[str, str]:
+    '''Returns (original, unquoted) views so quoted remote payloads like ssh root@pve "rm -rf /" match cleanly.'''
+    text = str(raw_cmdline or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+    unquoted = re.sub(r'\\(["\'])', r'\1', text).replace('"', ' ').replace("'", ' ')
+    return text, ' '.join(unquoted.split())
+
+
+def _id_pattern(registry: Dict[str, Any]) -> str:
+    if not registry.get('available'):
+        return r'\d+'
+    ids: FrozenSet[str] = registry.get('active_guest_ids') or frozenset()
+    if not ids:
+        return r'(?!x)x'
+    return '(?:' + '|'.join(re.escape(i) for i in sorted(ids)) + ')'
+
+
+def _targets_edge_or_host(views: Tuple[str, str], registry: Dict[str, Any]) -> bool:
+    if not registry.get('available'):
+        return True
+    ips = {m.group(0).lower() for view in views for m in IPV4_RE.finditer(view)}
+    if ips:
+        return bool(ips & set(registry.get('edge_ips') or ()))
+    return bool(re.search(r'\b(?:qm|pct|pvesh|pvesm|pveproxy|pve-cluster|corosync)\b', views[1], re.I))
+
+
+def irreversible_remote_reason(raw_cmdline: str, rb_fields: Optional[Dict[str, str]] = None,
+                               hive_root: Optional[Path] = None) -> Optional[str]:
+    '''Returns a reason string if raw_cmdline matches any Class A-E irreversible remote stop-list rule, else None.'''
+    registry = load_infra_registry(hive_root)
+    views = _candidate_views(raw_cmdline)
+    id_pat = _id_pattern(registry)
+    fields = rb_fields or {}
+    pre_snap = fields.get('PRE_SNAPSHOT', '').strip()
+    rollback_cmd = fields.get('ROLLBACK_CMD', '').strip()
+    snap_match = SNAPSHOT_NAME_RE.search(_candidate_views(pre_snap)[1]) if pre_snap else None
+    own_snap = snap_match.group(1).lower() if snap_match else ''
+
+    # Class A: Deleting an active registry guest
+    class_a = (
+        re.compile(r'\b(?:qm|pct)\s+(?:destroy|purge)\s+' + id_pat + r'\b', re.I),
+        re.compile(r'\bpvesh\s+delete\s+\S*/(?:qemu|lxc)/' + id_pat + r'\b', re.I),
+        re.compile(r'\b(?:qmrestore|pct\s+restore)\b[^\n]*\s' + id_pat + r'\b[^\n]*--force\b', re.I),
+    )
+    for view in views:
+        for pat in class_a:
+            if pat.search(view):
+                return 'Class A (deleting active registry guest)'
+
+    # Class B: Destroying the safety net
+    active_ids = registry.get('active_guest_ids') or frozenset()
+    avail = bool(registry.get('available'))
+    for view in views:
+        for match in DELSNAPSHOT_RE.finditer(view):
+            gid, sname = match.group(1), match.group(2).lower()
+            if (not avail or gid in active_ids) and (not own_snap or sname != own_snap):
+                return 'Class B (deleting snapshot on active guest %s)' % gid
+        for match in ROLLBACK_RE.finditer(view):
+            gid = match.group(1)
+            if (not avail or gid in active_ids) and views[0] != rollback_cmd:
+                return 'Class B (unplanned rollback on active guest %s)' % gid
+        if re.search(r'\bvzdump\b[^\n]*--remove\s+1\b|\bpvesm\s+free\b|\brm\b[^\n]*/var/lib/vz/dump\b', view, re.I):
+            return 'Class B (removing backup/dump safety net)'
+
+    # Class C: Wiping disks or storage
+    for view in views:
+        for label, pat in CLASS_C_PATTERNS:
+            if pat.search(view):
+                return 'Class C (wiping disk/storage: %s)' % label
+
+    # Class D: Destroying data
+    for view in views:
+        for label, pat in CLASS_D_PATTERNS:
+            if pat.search(view):
+                return 'Class D (destroying data: %s)' % label
+
+    # Class E: Lockout on Proxmox host or Edge/VPN node
+    if _targets_edge_or_host(views, registry):
+        for view in views:
+            for label, pat in CLASS_E_PATTERNS:
+                if pat.search(view):
+                    return 'Class E (host/edge lockout risk: %s)' % label
+    return None
+
+
+def is_pre_snapshot_line(normalized_cmd: str, rb_fields: Dict[str, str]) -> bool:
+    pre = (rb_fields.get('PRE_SNAPSHOT') or '').strip()
+    return bool(pre) and normalized_cmd.strip() == pre
+
+
+def is_safety_line(normalized_cmd: str, rb_fields: Dict[str, str]) -> bool:
+    cmd = normalized_cmd.strip()
+    return bool(cmd) and cmd in (
+        (rb_fields.get('PRE_SNAPSHOT') or '').strip(),
+        (rb_fields.get('ROLLBACK_CMD') or '').strip(),
+        (rb_fields.get('HEALTH_CHECK') or '').strip(),
+    )
+
+
+def record_snapshot_line(plan_ws: str, order_sha: str, line: str) -> None:
+    '''Appends a verified PRE_SNAPSHOT execution entry to <plan_ws>/.scratchpad/deploy_ledger.jsonl.'''
+    path = os.path.join(plan_ws, DEPLOY_LEDGER_REL)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    entry = {
+        'order_sha256': order_sha,
+        'line': line.strip(),
+        'at': dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z'),
+    }
+    with open(path, 'a', encoding='ascii', newline='\n') as handle:
+        handle.write(json.dumps(entry, sort_keys=True) + '\n')
+
+
+def has_snapshot_entry(plan_ws: str, order_sha: str, pre_snapshot: str) -> bool:
+    '''True iff deploy_ledger.jsonl records the exact PRE_SNAPSHOT line for order_sha.'''
+    path = os.path.join(plan_ws, DEPLOY_LEDGER_REL)
+    expected = (pre_snapshot or '').strip()
+    if not expected or not os.path.isfile(path):
+        return False
+    try:
+        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return False
+    for raw in lines:
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get('order_sha256') == order_sha and obj.get('line') == expected:
+            return True
+    return False
+
+
+def is_no_freeze_active(workspace: Optional[str] = None) -> bool:
+    '''True when HIVE_AUTONOMOUS_NO_FREEZE=1 or workspace team_session.json is ACTIVE autonomous with no_freeze=True.'''
+    if os.environ.get(NO_FREEZE_ENV, '').strip() == '1':
+        return True
+    if not workspace:
+        return False
+    session_path = os.path.join(str(workspace), '.scratchpad', 'team_session.json')
+    try:
+        data = json.loads(Path(session_path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(data, dict) and data.get('mode') == 'autonomous'
+            and data.get('status') == 'ACTIVE' and data.get('no_freeze') is True)
+
+
+def park_or_ask(decision: Optional[Dict[str, str]], workspace: Optional[str] = None) -> Optional[Dict[str, str]]:
+    '''Converts a force_ask decision into a non-freezing PARKED_FOR_ALAN deny when no-freeze autonomy is active.'''
+    if not decision or decision.get('decision') != 'force_ask':
+        return decision
+    if not is_no_freeze_active(workspace):
+        return decision
+    return deny(PARKED_HEAD + str(decision.get('reason') or '') + PARKED_TAIL)

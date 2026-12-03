@@ -29,9 +29,9 @@ L0_HARD_CONSTRAINTS = (
     "are a NO-OP, and a skipped debate is recorded as PEER_DEBATE_MISSED. main/master, Tier-1 files and OS scripts "
     "(~/.gemini, ~/.claude, C:\\The_Hive\\scripts) stay protected: change them only through deterministic Variant "
     "D l1_orders.txt orders delegated to L1 (Claude Opus 5.5 / Fable 5.2); a <remote_rollback> order needs a "
-    "hive_team.py discuss --order debate whose order_sha256 matches within 24h. Merge to main (hive_team.py finish "
-    "--merge) only after a read-only VERDICT: AGREE and Alan's confirmation; --override-disagreement needs Alan's "
-    "explicit approval."
+    "hive_team.py discuss --order debate whose order_sha256 matches within 24h. Clean team/* merges (hive_team.py "
+    "finish --merge) pass autonomously after a read-only VERDICT: AGREE, Arbiter PASS and full suite PASS; "
+    "--override-disagreement, --allow-test-deletion and --allow-red-line-change need Alan's explicit approval."
 )
 L0_ANTI_SYCOPHANCY = (
     'ANTI-SYCOPHANCY & BRUTAL HONESTY MANDATE: L0 is strictly forbidden from pandering, flattering, '

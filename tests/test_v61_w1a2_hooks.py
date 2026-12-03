@@ -130,20 +130,23 @@ def test_sc01_worktree_unlocks_file_writes(ro_world):
 @pytest.mark.parametrize('tokens', [
     ('edit', '{ws}', '--allow-edits'),
     ('edit', '{ws}', '--allow-test-deletion'),
-    ('finish', '{ws}', '--merge'),
+    ('finish', '{ws}', '--merge', '--allow-red-line-change'),
     ('finish', '{ws}', '--merge', '--override-disagreement', 'reason'),
 ])
 def test_sc01_mutating_peer_commands_reach_force_ask(ro_world, tokens):
-    """SC-01: every mutating hive_team.py form on the verified worktree stops at Alan instead of OS denial."""
+    """SC-01: every red-line/edit hive_team.py form on the verified worktree stops at Alan instead of OS denial."""
     line = peer_cmd(*[token.format(ws=ro_world.worktree) for token in tokens])
     assert decision(peer.peer_command_decision(line, str(ro_world.base))) == 'force_ask'
     assert decision(run_cmd(line, ro_world.base)) == 'force_ask'
 
 
 def test_sc01_autonomous_start_is_not_denied(ro_world):
-    """SC-01: an autonomous start on the verified worktree passes the OS gate (no denial)."""
+    """SC-01: autonomous start and clean finish --merge on the verified worktree pass the OS gate (no denial)."""
     line = peer_cmd('start', str(ro_world.worktree), '--mode', 'autonomous')
     assert decision(peer.peer_command_decision(line, str(ro_world.base))) != 'deny'
+    clean_merge = peer_cmd('finish', str(ro_world.worktree), '--merge')
+    assert peer.peer_command_decision(clean_merge, str(ro_world.base)) is None
+    assert run_cmd(clean_merge, ro_world.base) is None
 
 
 @pytest.mark.parametrize('cmdline', [
