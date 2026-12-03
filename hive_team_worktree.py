@@ -38,8 +38,11 @@ RED_LINE_FILES = frozenset((
     'hive_enforcer.py', 'hive_worktree_guard.py', 'hive_git_guard.py', 'hive_common.py',
     'hive_order_gates.py', 'hive_order_hash.py', 'hive_sterilization.py', 'hive_project.py',
     'hive_governance.py', 'hive_recall.py', 'hive_team_finish.py', 'hive_team_worktree.py',
-    'hive_team_audit.py', 'hive_team.py', 'conftest.py', 'pytest.ini', '_git_fixtures.py',
-    'test_red_lines.py'))
+    'hive_team_audit.py', 'hive_team.py', 'hive_debate_gate.py', 'hive_team_git.py',
+    'hive_rate_limit.py', 'hive_peer_telemetry.py', 'hive_team_prune.py', 'lessons_manager.py',
+    'hive_arbiter.py', 'hive_paths.py', 'hive_context_pack.py', 'hive_infra_truth.py',
+    'hive_plain_report.py', 'hive_redact.py', 'hive_test_ratchet.py', 'hive_test_integrity.py',
+    'hive_suite.py', 'conftest.py', 'pytest.ini', '_git_fixtures.py', 'test_red_lines.py'))
 SECURITY_SUFFIXES = ('.hive/suite.json',)
 PROTECTED = ('main', 'master', 'head')
 HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')

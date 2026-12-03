@@ -87,14 +87,18 @@ def test_sc01_approved_exact_line_deploy_returns_force_ask(tmp_path):
     _, order_sha = write_plan(ws, [pre, cmd], exec_cwd=str(ws), commit=sha)
     write_session(ws, order_sha, model='opus')
 
-    # Under AUTO_SNAPSHOT, missing live snapshot stops at force_ask; verified live snapshot unlocks autonomous L0.
-    missing_probe = lambda _t, _g, _s, _h: (False, 'snapshot pre not found on guest 107')
-    present_probe = lambda _t, _g, _s, _h: (True, 'verified live snapshot pre on guest 107')
+    # Under AUTO_SNAPSHOT, missing or stale live snapshot stops at force_ask; fresh snapshot unlocks autonomous L0.
+    now_epoch = int(dt.datetime.now(dt.timezone.utc).timestamp())
+    missing_probe = lambda _t, _g, _s, _h: (1, 'no such snapshot')
+    stale_probe = lambda _t, _g, _s, _h: (0, f'snaptime: {now_epoch - 7200}\n')
+    fresh_probe = lambda _t, _g, _s, _h: (0, f'snaptime: {now_epoch + 60}\n')
     before = hive_deploy_gate.deploy_command_decision(cmd, str(ws), snapshot_probe=missing_probe)
     assert before is not None and before['decision'] == 'force_ask' and 'AUTO_SNAPSHOT PRE-CHECK' in before['reason']
+    stale = hive_deploy_gate.deploy_command_decision(cmd, str(ws), snapshot_probe=stale_probe)
+    assert stale is not None and stale['decision'] == 'force_ask' and 'stale' in stale['reason']
     assert hive_deploy_gate.deploy_command_decision(pre, str(ws), snapshot_probe=missing_probe) is None
-    assert hive_deploy_gate.deploy_command_decision(cmd, str(ws), snapshot_probe=present_probe) is None
-    non_auto = hive_deploy_gate.deploy_command_decision(cmd, str(ws), allow_autonomous=False, snapshot_probe=present_probe)
+    assert hive_deploy_gate.deploy_command_decision(cmd, str(ws), snapshot_probe=fresh_probe) is None
+    non_auto = hive_deploy_gate.deploy_command_decision(cmd, str(ws), allow_autonomous=False, snapshot_probe=fresh_probe)
     assert non_auto is not None and non_auto['decision'] == 'force_ask'
     assert order_sha[:12] in non_auto['reason'] and 'AUTO_SNAPSHOT' in non_auto['reason']
 

@@ -12,6 +12,7 @@ same workspace's team_session.json, and still stops at Alan (force_ask).
 '''
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import os
 import re
@@ -179,6 +180,21 @@ def _resolve_plan_cwd(explicit_cwd: Optional[str], fallback_cwd: Optional[str], 
                       + DEPLOY_PLAN_RELATIVE + ' before running remote deploy command (%s).' % verbs)
 
 
+def _approval_epoch(debate_log: Any, expected_sha: str) -> Optional[int]:
+    if not isinstance(debate_log, list):
+        return None
+    for entry in reversed(debate_log):
+        if (isinstance(entry, dict) and entry.get('order_sha256') == expected_sha
+                and str(entry.get('verdict') or '').upper() == 'AGREE' and entry.get('allow_edits') is False):
+            raw_at = str(entry.get('at') or '').strip()
+            if raw_at:
+                try:
+                    return int(dt.datetime.fromisoformat(raw_at.replace('Z', '+00:00')).timestamp())
+                except ValueError:
+                    return None
+    return None
+
+
 def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None, *,
                             fallback_cwd: Optional[str] = None,
                             allow_autonomous: bool = True,
@@ -255,7 +271,8 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
     strategy = rb_fields.get('STRATEGY', '').strip("`' ").upper()
     if strategy == 'AUTO_SNAPSHOT' and not is_safety_line(normalized_cmd, rb_fields):
         pre_snap = rb_fields.get('PRE_SNAPSHOT', '').strip()
-        snap_ok, snap_detail = verify_live_snapshot(pre_snap, snapshot_probe=snapshot_probe)
+        min_epoch = _approval_epoch(session.get('debate_log'), expected_sha)
+        snap_ok, snap_detail = verify_live_snapshot(pre_snap, min_epoch=min_epoch, snapshot_probe=snapshot_probe)
         if not snap_ok:
             ask = {'decision': 'force_ask', 'reason': (
                 'AUTO_SNAPSHOT PRE-CHECK: %s (%s): %s' % (snap_detail, plan_path, pre_snap))}

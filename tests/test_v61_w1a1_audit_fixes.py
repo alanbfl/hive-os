@@ -52,7 +52,8 @@ def test_sc03_later_opus_challenge_revokes_prior_opus_agree_both_lanes(lane, tmp
     assert review(lane, 'hive_team_git.py:1 fine.\nVERDICT: AGREE', model='sonnet')[0] == 0
     assert finish(lane)[1]['verdict'] == 'SECURITY_ARCH'
     assert review(lane, 'hive_team_git.py:1 fixed.\nVERDICT: AGREE', model='opus')[0] == 0
-    assert finish(lane)[1]['verdict'] == 'MERGED'
+    assert finish(lane)[1]['verdict'] == 'RED_LINE_CHANGE'
+    assert finish(lane, allow_red_line_change=True)[1]['verdict'] == 'MERGED'
     repo2 = build(tmp_path / 'lb')
     git(repo2, 'checkout', '-q', 'main')
     t2 = Path(wt.create_worktree(str(repo2), 'w2', str(tmp_path / 'wts2'))['worktree'])

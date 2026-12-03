@@ -189,6 +189,12 @@ def test_sc01_clean_merge_probes_and_reversible_deploys_run_without_popups(tmp_p
     ('ssh -F none root@192.168.42.9 "poweroff"', 'Class E'),
     ('ssh pve "ifdown vmbr0"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "ifdown vmbr0 # 192.168.42.17"', 'Class E'),
+    ('plink -batch root@192.168.42.9 "ifdown vmbr0"', 'Class E'),
+    ('ssh -F none root@192.168.42.17 true && ssh -F none root@192.168.42.9 "ifdown vmbr0"', 'Class E'),
+    ('ssh -F none root@192.168.42.17 "ssh root@192.168.42.9 ifdown vmbr0"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "systemctl kill sshd"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "pkill sshd"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "service ssh stop"', 'Class E'),
 ])
 def test_sc02_and_sc03_irreversible_stop_list_classes_a_to_e(tmp_path, cmd, expected_class):
     '''SC-03: every Class A-E irreversible command triggers force_ask even when Opus approved in deploy_plan.md.'''
@@ -236,21 +242,29 @@ def test_sc03_auto_snapshot_ledger_scp_dir_dep_and_red_line_merge_gate(tmp_path,
     _, sha = _write_plan(hive, [pre, mutate], strategy='AUTO_SNAPSHOT', pre_snapshot=pre)
     _write_opus_session(hive, sha)
 
-    # Mutating when live snapshot probe reports missing (e.g. failed snapshot) stops; PRE_SNAPSHOT never pre-logs.
-    no_snap = lambda _t, _g, _s, _h: (False, 'snapshot pre_deploy not found on guest 108')
-    has_snap = lambda _t, _g, _s, _h: (True, 'verified live snapshot pre_deploy on guest 108')
+    # R2-A: missing OR stale (snaptime < approval) snapshot stops; fresh snapshot unlocks autonomous L0!
+    now_epoch = int(dt.datetime.now(dt.timezone.utc).timestamp())
+    no_snap = lambda _t, _g, _s, _h: (1, 'no such snapshot')
+    old_snap = lambda _t, _g, _s, _h: (0, f'snaptime: {now_epoch - 86400}\n')
+    fresh_snap = lambda _t, _g, _s, _h: (0, f'snaptime: {now_epoch + 60}\n')
     before = hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=no_snap)
     assert before is not None and before['decision'] == 'force_ask' and 'AUTO_SNAPSHOT PRE-CHECK' in before['reason']
     assert hive_deploy_gate.deploy_command_decision(pre, str(hive), snapshot_probe=no_snap) is None
-    # Even after PRE_SNAPSHOT was allowed, a failed/absent snapshot STILL blocks mutating commands (zero pre-run TOCTOU).
+    # Failed/missing snapshot STILL blocks even after PRE_SNAPSHOT was allowed; stale old snapshot ALSO blocks!
     still_blocked = hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=no_snap)
     assert still_blocked is not None and still_blocked['decision'] == 'force_ask'
-    # Once live listsnapshot verifies the snapshot exists, mutating passes autonomously with 0 popups!
-    assert hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=has_snap) is None
+    stale_blocked = hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=old_snap)
+    assert stale_blocked is not None and stale_blocked['decision'] == 'force_ask' and 'stale' in stale_blocked['reason']
+    # Fresh live snapshot with snaptime >= approval passes autonomously with 0 popups!
+    assert hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=fresh_snap) is None
     assert hive_deploy_gate.deploy_command_decision(
         'ssh -F none root@192.168.42.9 "pct listsnapshot 108"', None) is None
     assert hive_deploy_gate.deploy_command_decision(
         'ssh -F none root@192.168.42.9 "qm listsnapshot 101"', None) is None
+    assert hive_deploy_gate.deploy_command_decision(
+        'ssh -F none root@192.168.42.9 "pct config 108 --snapshot pre_deploy"', None) is None
+    assert hive_deploy_gate.deploy_command_decision(
+        'ssh -F none root@192.168.42.9 "qm config 101 --snapshot pre_deploy"', None) is None
     assert hive_peer_mode.is_debate_record(str(hive / '.scratchpad' / 'deploy_ledger.jsonl')) is True
     assert hive_peer_mode.debate_record_shell_violation('echo x >> .scratchpad/deploy_ledger.jsonl') is not None
 
@@ -262,16 +276,20 @@ def test_sc03_auto_snapshot_ledger_scp_dir_dep_and_red_line_merge_gate(tmp_path,
         hook_dec = hive_peer_mode.peer_command_decision(_team_cmd('finish', hive, '--merge', *bad_args), str(hive))
         assert hook_dec is not None and hook_dec['decision'] == 'deny', bad_args
 
-    # F4: Every local module imported by the four core gate files + test configs is protected in RED_LINE_FILES.
+    # F4 / R2-C: Every local module imported by the 4 hook gates AND the 2 merge-gate roots is in RED_LINE_FILES.
     local = {p.stem: p.name for d in (SCRIPTS, HOOKS) for p in d.glob('*.py')}
-    for gate_name in ('hive_peer_mode.py', 'hive_deploy_gate.py', 'hive_ssh_probe.py', 'hive_enforcer.py'):
-        tree_ast = ast.parse((HOOKS / gate_name).read_text(encoding='utf-8'))
+    roots = (
+        HOOKS / 'hive_peer_mode.py', HOOKS / 'hive_deploy_gate.py', HOOKS / 'hive_ssh_probe.py',
+        HOOKS / 'hive_enforcer.py', SCRIPTS / 'hive_team_finish.py', SCRIPTS / 'hive_team.py',
+    )
+    for root_path in roots:
+        tree_ast = ast.parse(root_path.read_text(encoding='utf-8'))
         for node in ast.walk(tree_ast):
             mods = ([a.name.split('.')[0] for a in node.names] if isinstance(node, ast.Import)
                     else [node.module.split('.')[0]] if isinstance(node, ast.ImportFrom) and node.module else [])
             for m in mods:
                 if m in local:
-                    assert local[m] in hive_team_worktree.RED_LINE_FILES, f'{gate_name} -> {local[m]}'
+                    assert local[m] in hive_team_worktree.RED_LINE_FILES, f'{root_path.name} -> {local[m]}'
     assert {'conftest.py', 'pytest.ini', '_git_fixtures.py', 'test_red_lines.py'} <= hive_team_worktree.RED_LINE_FILES
 
     # Relative-path scp is dir_dependent -> denied when Cwd missing; absolute scp is not dir_dependent.
