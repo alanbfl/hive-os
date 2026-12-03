@@ -217,24 +217,30 @@ def _parse_remote_dest(dest: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _is_sensitive_remote_path(path: str) -> bool:
+def _is_sensitive_remote_path(path: str, broad_host: bool = False) -> bool:
     raw = path.strip().replace('\\', '/')
     if not raw or raw in ('.', '~', '~/'):
         return True
-    raw_parts = [p for p in raw.split('/') if p]
-    if '..' in raw_parts:
+    if '..' in [p for p in raw.split('/') if p]:
         return True
     if not raw.startswith('/'):
         raw = '/root/' + (raw[2:] if raw.startswith('~/') else raw)
     norm = posixpath.normpath(raw).lower()
-    if norm in ('/', '/root') or any(norm == p or norm.startswith(p + '/') for p in ('/etc', '/boot', '/root/.ssh')):
+    prefixes = ('/etc', '/boot', '/root/.ssh') if broad_host else ('/etc/network', '/etc/ssh', '/etc/pve', '/root/.ssh')
+    if norm in ('/', '/etc', '/root') or any(norm == p or norm.startswith(p + '/') for p in prefixes):
         return True
     parts = [p for p in norm.split('/') if p]
     return '.ssh' in parts or (bool(parts) and parts[-1] in ('authorized_keys', 'sshd_config'))
 
 
+def _is_broad_host(host: str, registry: Dict[str, Any]) -> bool:
+    if not registry.get('available') or not IPV4_RE.match(host):
+        return True
+    return host == (registry.get('proxmox_ip') or '') or host not in (registry.get('active_ips') or ())
+
+
 def _transfer_lockout_reason(raw_cmdline: str, registry: Dict[str, Any]) -> Optional[str]:
-    '''Flags scp/pscp/rsync/sftp uploads to sensitive host/edge config dirs/files; permits downloads and non-edge IPs.'''
+    '''Flags scp/pscp/rsync uploads to sensitive host/edge paths and any non-normal sftp session.'''
     checks: List[Tuple[str, Optional[str]]] = [(raw_cmdline, None)]
     parsed_ssh = _extract_ssh_target_and_payload(raw_cmdline)
     if parsed_ssh and parsed_ssh[1]:
@@ -254,28 +260,39 @@ def _transfer_lockout_reason(raw_cmdline: str, registry: Dict[str, Any]) -> Opti
             if head not in TRANSFER_BINS:
                 continue
             pos: List[str] = []
-            has_sftp_batch = False
             i = 1
             while i < len(toks):
                 if toks[i] == '--':
                     pos.extend(toks[i + 1:])
                     break
+                if toks[i] in ('<', '>', '>>', '<<'):
+                    i += 2
+                    continue
+                if toks[i].startswith(('<', '>')):
+                    i += 1
+                    continue
                 if toks[i].startswith('-'):
-                    if head == 'sftp' and (toks[i] == '-b' or toks[i].startswith('-b')):
-                        has_sftp_batch = True
                     i += 2 if toks[i] in TRANSFER_VAL_FLAGS else 1
                     continue
                 pos.append(toks[i])
                 i += 1
+            if head == 'sftp':
+                sftp_hosts = []
+                for tok in pos:
+                    rem = _parse_remote_dest(tok)
+                    if rem is not None:
+                        sftp_hosts.append(rem[0])
+                    elif not (WIN_DRIVE_RE.match(tok) or tok.startswith(('/', '.', '~'))):
+                        sftp_hosts.append(tok.rsplit('@', 1)[-1].strip('[]').lower())
+                if not sftp_hosts or any(not _is_non_edge_active_ip(h, registry) for h in sftp_hosts):
+                    return 'Class E (host/edge lockout risk: opaque-sftp-session)'
+                continue
             if not pos:
                 continue
             remote = _parse_remote_dest(pos[-1])
-            if head == 'sftp' and (has_sftp_batch or (remote is None and len(pos) == 1)):
-                sftp_host = remote[0] if remote else pos[-1].rsplit('@', 1)[-1].strip('[]').lower()
-                if sftp_host and not _is_non_edge_active_ip(sftp_host, registry):
-                    return 'Class E (host/edge lockout risk: opaque-sftp-session)'
             host, rpath = remote if remote is not None else ((local_host, pos[-1]) if local_host else (None, ''))
-            if host and not _is_non_edge_active_ip(host, registry) and _is_sensitive_remote_path(rpath):
+            if host and not _is_non_edge_active_ip(host, registry) and _is_sensitive_remote_path(
+                    rpath, broad_host=_is_broad_host(host, registry)):
                 return 'Class E (host/edge lockout risk: net-ssh-config-transfer)'
     return None
 

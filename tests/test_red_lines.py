@@ -207,9 +207,13 @@ def test_sc01_clean_merge_probes_and_reversible_deploys_run_without_popups(tmp_p
     ('sftp root@192.168.42.9:/etc/pve/lxc/105.conf', 'Class E'),
     ('scp ./interfaces root@192.168.42.9:../etc/network/', 'Class E'),
     ('scp ./hosts root@192.168.42.9:/etc/hosts', 'Class E'),
+    ('scp ./grub root@192.168.42.9:/boot/grub/grub.cfg', 'Class E'),
     ('sftp -b ./cmds.txt root@192.168.42.9', 'Class E'),
     ('sftp -b ./cmds.txt root@192.168.42.9:/tmp', 'Class E'),
     ('echo "put ./k /etc/network/interfaces" | sftp root@192.168.42.9', 'Class E'),
+    ('echo "put ./k /etc/network/interfaces" | sftp root@192.168.42.9:/tmp', 'Class E'),
+    ('sftp root@192.168.42.9 < ./cmds.txt', 'Class E'),
+    ('sftp root@192.168.42.12:/tmp/x', 'Class E'),
 ])
 def test_sc02_and_sc03_irreversible_stop_list_classes_a_to_e(tmp_path, cmd, expected_class):
     '''SC-03: every Class A-E irreversible command triggers force_ask even when Opus approved in deploy_plan.md.'''
@@ -238,10 +242,12 @@ def test_sc02_stop_list_negatives_and_missing_registry_fail_closed(tmp_path):
         'scp root@192.168.42.9:/root/.ssh/authorized_keys ./backup_keys',
         r'scp root@192.168.42.9:/root/.ssh/authorized_keys C:\Users\alanb\authorized_keys',
         'scp ./sshd_config root@192.168.42.17:/etc/ssh/sshd_config',
+        'scp ./site.conf root@192.168.42.12:/etc/nginx/conf.d/site.conf',
         'scp ./app.tgz root@192.168.42.9:/tmp/app.tgz',
         'scp ./hook.sh root@192.168.42.9:/var/lib/vz/snippets/hook.sh',
-        'sftp root@192.168.42.9:/tmp/backup.tgz',
+        'sftp root@192.168.42.17:/tmp/backup.tgz',
         'sftp -b ./cmds.txt root@192.168.42.17',
+        'sftp root@192.168.42.17 < ./cmds.txt',
     )
     for cmd in safe_cmds:
         assert hive_deploy_safety.irreversible_remote_reason(cmd, rb, hive_root=hive) is None, cmd
