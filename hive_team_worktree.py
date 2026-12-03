@@ -30,7 +30,7 @@ HIVE_SECURITY_FILES = frozenset((
     'hive_team.py', 'hive_team_git.py', 'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_prune.py',
     'hive_team_audit.py', 'hive_order_hash.py', 'hive_peer_telemetry.py', 'hive_rate_limit.py', 'lessons_manager.py',
     'telemetry_db.py', 'stop_sentinel.py', 'hive_recall.py'))
-TEST_CONFIG_FILES = frozenset(('conftest.py', 'pytest.ini'))
+TEST_CONFIG_FILES = frozenset(('conftest.py', 'pytest.ini', '_git_fixtures.py'))
 SECURITY_FILES = HIVE_SECURITY_FILES | TEST_CONFIG_FILES
 RED_LINE_FILES = frozenset((
     'hive_peer_mode.py', 'hive_deploy_gate.py', 'hive_deploy_safety.py', 'hive_deploy_verbs.py',

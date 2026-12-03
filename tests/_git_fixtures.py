@@ -140,8 +140,32 @@ def clone_repo(
     commits: Sequence[Mapping[str, str]] = (),
     cache_root: Optional[Path] = None,
 ) -> Path:
-    '''Returns an independent real git repo at dest cloned from a cached template (0 git spawns on hit).'''
+    '''Returns an independent real git repo at dest cloned from a cached template (0 git spawns on cache hit).'''
     return clone_repo_with_tree(dest, files, branch, extra_branches, exclude_scratchpad, commits, cache_root)[0]
+
+
+def _ensure_template(
+    folder: Path,
+    key: str,
+    base_files: Mapping[str, str],
+    branch: str,
+    extra_branches: Sequence[str],
+    exclude_scratchpad: bool,
+    commits: Sequence[Mapping[str, str]],
+) -> Tuple[Path, str]:
+    '''Builds or reuses a verified template repo under folder; rebuilds any incomplete template cleanly.'''
+    tpl = folder / ('tpl_' + key)
+    marker = folder / ('tpl_' + key + '.ready')
+    if marker.is_file() and (tpl / '.git').is_dir():
+        return tpl, marker.read_text(encoding='ascii').strip()
+    if tpl.exists():
+        _make_writable(tpl)
+        shutil.rmtree(tpl)
+    if marker.exists():
+        marker.unlink()
+    tree_sha = _init_template(tpl, base_files, branch, extra_branches, exclude_scratchpad, commits)
+    marker.write_text(tree_sha + '\n', encoding='ascii', newline='\n')
+    return tpl, tree_sha
 
 
 def clone_repo_with_tree(
@@ -153,25 +177,18 @@ def clone_repo_with_tree(
     commits: Sequence[Mapping[str, str]] = (),
     cache_root: Optional[Path] = None,
 ) -> Tuple[Path, str]:
-    '''Like clone_repo, also returning the pre-computed HEAD^{tree} SHA of the template.'''
+    '''Like clone_repo, also returning the pre-computed HEAD^{tree} SHA of the template (0 git spawns on cache hit).'''
     base_files = dict(files or {})
     key = _template_key(base_files, branch, extra_branches, exclude_scratchpad, commits)
     if cache_root is not None:
-        tpl = Path(cache_root) / ('tpl_' + key)
-        if not (tpl / '.git').is_dir():
-            tree_sha = _init_template(tpl, base_files, branch, extra_branches, exclude_scratchpad, commits)
-        else:
-            tree_sha = git(tpl, 'rev-parse', 'HEAD^{tree}') if base_files else ''
+        folder = Path(cache_root)
+        folder.mkdir(parents=True, exist_ok=True)
+        tpl, tree_sha = _ensure_template(folder, key, base_files, branch, extra_branches, exclude_scratchpad, commits)
         return clone_from_template(tpl, dest), tree_sha
     cached = _TEMPLATES.get(key)
-    if cached is None or not (cached[0] / '.git').is_dir():
+    if cached is None or not (cached[0] / '.git').is_dir() or not (cached[0].parent / ('tpl_' + key + '.ready')).is_file():
         folder = _resolve_cache_root(dest)
-        tpl = folder / ('tpl_' + key)
-        if tpl.exists():
-            _make_writable(tpl)
-            shutil.rmtree(tpl)
-        tree_sha = _init_template(tpl, base_files, branch, extra_branches, exclude_scratchpad, commits)
-        cached = (tpl, tree_sha)
+        cached = _ensure_template(folder, key, base_files, branch, extra_branches, exclude_scratchpad, commits)
         _TEMPLATES[key] = cached
     return clone_from_template(cached[0], dest), cached[1]
 
@@ -181,10 +198,12 @@ def clone_empty_repo(dest: Path, cache_root: Optional[Path] = None) -> Path:
     return clone_repo(dest, files={}, branch='main', cache_root=cache_root)
 
 
-def repo_fingerprint(repo: Path) -> Tuple[str, str, str]:
-    '''Logical repo state (HEAD SHA, all refs, porcelain status) for read-only module fixture teardown.'''
+def repo_fingerprint(repo: Path) -> Tuple[str, str, str, str, str]:
+    '''Logical repo state (HEAD, refs, status, local config, worktrees) for read-only module fixture teardown.'''
     return (
         git(repo, 'rev-parse', 'HEAD'),
         git(repo, 'for-each-ref'),
         git(repo, 'status', '--porcelain'),
+        git(repo, 'config', '--local', '--list'),
+        git(repo, 'worktree', 'list', '--porcelain'),
     )
