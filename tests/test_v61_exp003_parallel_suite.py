@@ -209,7 +209,7 @@ def test_sc03_retries_run_sequentially_after_all_shards_and_mismatch_fails_close
     events, lock, attempts = [], threading.Lock(), {'tests/test_a.py': 0}
     item = {'id': 'pytest', 'argv': ['{python}', '-m', 'pytest', 'tests', '-q'], 'junit': True, 'timeout': 30}
     nodeids = ['tests/test_a.py::test_a', 'tests/test_b.py::test_b']
-    monkeypatch.setattr(hsp, 'collect_pytest_nodeids', lambda *a, **k: (list(nodeids), None))
+    monkeypatch.setattr(hsp, 'collect_pytest_nodeids', lambda *a, **k: (list(nodeids), None, None))
 
     def fake_exec(shard_item, root, env):
         target = shard_item['argv'][-1]
@@ -271,7 +271,7 @@ def test_sc04_shard_crash_timeout_failing_test_and_structural_invariants(tmp_pat
     '''SC-04: shard crash/timeout, real test failure in parallel mode, and module hygiene invariants.'''
     item = {'id': 'pytest', 'argv': ['{python}', '-m', 'pytest', 'tests', '-q'], 'junit': True, 'timeout': 5}
     nodeids = ['tests/test_a.py::test_a', 'tests/test_b.py::test_b']
-    monkeypatch.setattr(hsp, 'collect_pytest_nodeids', lambda *a, **k: (list(nodeids), None))
+    monkeypatch.setattr(hsp, 'collect_pytest_nodeids', lambda *a, **k: (list(nodeids), None, None))
 
     def crash_or_timeout(shard_item, root, env):
         if shard_item['argv'][-1] == 'tests/test_a.py':
@@ -304,11 +304,121 @@ def test_sc04_shard_crash_timeout_failing_test_and_structural_invariants(tmp_pat
     assert 'collect failed' in syntax_res['findings'][0]
 
     assert 'hive_suite_parallel.py' in hive_team_worktree.HIVE_SECURITY_FILES
-    for name, limit in (('hive_suite_parallel.py', 250), ('hive_suite.py', 450), ('hive_team_worktree.py', 300)):
+    assert 'hive_suite_collect.py' in hive_team_worktree.HIVE_SECURITY_FILES
+    for name, limit in (('hive_suite_collect.py', 250), ('hive_suite_parallel.py', 250),
+                        ('hive_suite.py', 450), ('hive_team_worktree.py', 300)):
         raw = (SCRIPTS / name).read_bytes()
         raw.decode('ascii')
         assert b'\r' not in raw and len(raw.splitlines()) < limit
-    tree = ast.parse((SCRIPTS / 'hive_suite_parallel.py').read_text(encoding='ascii'))
-    imports = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-    imports |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-    assert 'hive_suite' not in imports
+    for mod in ('hive_suite_collect.py', 'hive_suite_parallel.py'):
+        tree = ast.parse((SCRIPTS / mod).read_text(encoding='ascii'))
+        imports = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+        imports |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+        assert 'hive_suite' not in imports
+
+
+def test_sc05_doctest_txt_falls_back_to_serial_with_warning(tmp_path, monkeypatch):
+    '''SC-05 (R1): non-.py collected items (doctest .txt) fall back cleanly to serial and still execute.'''
+    monkeypatch.setenv('HIVE_SUITE_WORKERS', '2')
+    repo = build_repo(tmp_path, {
+        'pytest.ini': '[pytest]\naddopts = --doctest-glob=*.txt\n',
+        'tests/test_a.py': 'def test_a():\n    assert True\n',
+        'tests/test_b.py': 'def test_b():\n    assert True\n',
+        'tests/guide.txt': '>>> 1 + 1\n2\n',
+    }, name='doctest-pass')
+    commit(repo, {'README.md': '# ok\n'})
+    res = hive_suite.run_suite(str(repo), 'main')
+    assert res['verdict'] == 'PASS' and res['findings'] == []
+    assert codes(res['warnings']) == {'PARALLEL_FALLBACK'}
+
+    commit(repo, {'tests/guide.txt': '>>> 1 + 1\n999\n'})
+    fail_res = hive_suite.run_suite(str(repo), 'main')
+    assert fail_res['verdict'] == 'FAIL' and 'SUITE_FAILED' in codes(fail_res['findings'])
+
+
+def test_sc06_base_addopts_quiet_falls_back_to_serial_and_passes(tmp_path, monkeypatch):
+    '''SC-06 (R2): base addopts = -q drops collect verbosity below -1; falls back to serial and passes.'''
+    monkeypatch.setenv('HIVE_SUITE_WORKERS', '2')
+    repo = build_repo(tmp_path, {
+        'pytest.ini': '[pytest]\naddopts = -q\n',
+        'tests/test_a.py': 'def test_a():\n    assert True\n',
+        'tests/test_b.py': 'def test_b():\n    assert True\n',
+    }, name='addopts-q')
+    commit(repo, {'README.md': '# ok\n'})
+    res = hive_suite.run_suite(str(repo), 'main')
+    assert (res['verdict'], res['findings'], codes(res['warnings'])) == ('PASS', [], {'PARALLEL_FALLBACK'})
+
+
+def test_sc07_shared_deadline_and_coalesced_retry_bound_hung_shards(tmp_path, monkeypatch):
+    '''SC-07 (R3): shared deadline caps parallel + retry phases; > workers failing shards coalesce to one retry.'''
+    item = {'id': 'pytest', 'argv': ['{python}', '-m', 'pytest', 'tests', '-q'], 'junit': True, 'timeout': 2}
+    files = ['tests/test_%d.py' % i for i in range(6)]
+    nodeids = ['%s::test_x' % f for f in files]
+    monkeypatch.setattr(hsp, 'collect_pytest_nodeids', lambda *a, **k: (list(nodeids), None, None))
+    calls, lock = [], threading.Lock()
+
+    def slow_exec(shard_item, root, env):
+        targets = [arg for arg in shard_item['argv'] if arg.startswith('tests/')]
+        with lock:
+            calls.append((len(targets), shard_item['timeout']))
+        time.sleep(min(float(shard_item['timeout']), 0.6))
+        return {'error': 'timed out after %ds' % shard_item['timeout']}
+
+    res = {'findings': [], 'warnings': []}
+    t0 = time.monotonic()
+    hsp.run_parallel_pytest(
+        item, str(tmp_path), {}, (), res, workers=2, reverse=False, execute=slow_exec,
+        judge=hive_suite.judge, line_fn=hive_suite.line, resolve_executable=lambda *a: 'py',
+        nodeid_key=hive_suite.nodeid_key)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 4.5 and codes(res['findings']) == {'SUITE_FAILED'}
+    assert calls[-1][0] == 6
+
+    short_item = dict(item, timeout=1)
+    cutoff_calls = []
+
+    def hang_exec(shard_item, root, env):
+        cutoff_calls.append(shard_item['timeout'])
+        time.sleep(1.1)
+        return {'error': 'timed out after 1s'}
+
+    res2 = {'findings': [], 'warnings': []}
+    t1 = time.monotonic()
+    hsp.run_parallel_pytest(
+        short_item, str(tmp_path), {}, (), res2, workers=2, reverse=False, execute=hang_exec,
+        judge=hive_suite.judge, line_fn=hive_suite.line, resolve_executable=lambda *a: 'py',
+        nodeid_key=hive_suite.nodeid_key)
+    assert (time.monotonic() - t1) < 3.5 and len(cutoff_calls) <= 3 and codes(res2['findings']) == {'SUITE_FAILED'}
+
+
+def test_sc08_flag_prefix_and_root_escape_paths_rejected(tmp_path, monkeypatch):
+    '''SC-08 (R4): collected paths starting with - or escaping workspace root fail closed and never reach pytest.'''
+    (tmp_path / '-bad.py').write_text('def test_x():\n    pass\n', encoding='ascii')
+    nodes, err = hsp.parse_collected_nodeids('-bad.py::test_x\n1 test collected in 0.01s\n', str(tmp_path))
+    assert nodes is None and err and 'flag prefix' in err
+    with pytest.raises(ValueError, match='unsafe test path'):
+        hsp.plan_shards(['-bad.py::test_x', 'tests/test_ok.py::test_ok'], workers=2)
+    with pytest.raises(ValueError, match='unsafe test path'):
+        hsp.plan_shards(['../outside.py::test_x', 'tests/test_ok.py::test_ok'], workers=2)
+
+    invoked = []
+    item = {'id': 'pytest', 'argv': ['{python}', '-m', 'pytest', 'tests', '-q'], 'junit': True, 'timeout': 30}
+    monkeypatch.setattr(hsp, 'collect_pytest_nodeids',
+                        lambda *a, **k: (['-bad.py::test_x', 'tests/test_ok.py::test_ok'], None, None))
+    res = {'findings': [], 'warnings': []}
+    hsp.run_parallel_pytest(
+        item, str(tmp_path), {}, (), res, workers=2, reverse=False,
+        execute=lambda *a: invoked.append(a) or {'code': 0, 'tail': '', 'cases': []},
+        judge=hive_suite.judge, line_fn=hive_suite.line, resolve_executable=lambda *a: 'py',
+        nodeid_key=hive_suite.nodeid_key)
+    assert invoked == [] and codes(res['findings']) == {'SUITE_FAILED'}
+
+
+def test_sc09_worker_upper_cap_and_utf8_io_encoding(tmp_path, monkeypatch):
+    '''SC-09 (R5+R6): HIVE_SUITE_WORKERS > MAX_WORKERS is SUITE_CONFIG_INVALID; shard_env sets UTF-8 stdio.'''
+    repo = build_repo(tmp_path, {'tests/test_a.py': 'def test_a():\n    assert True\n'})
+    monkeypatch.setenv('HIVE_SUITE_WORKERS', str(hsp.MAX_WORKERS + 1))
+    res = hive_suite.run_suite(str(repo), 'main')
+    assert res['verdict'] == 'FAIL' and codes(res['findings']) == {'SUITE_CONFIG_INVALID'}
+    assert hsp.shard_env({}, str(tmp_path))['PYTHONIOENCODING'] == 'utf-8'
+

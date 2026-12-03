@@ -21,7 +21,7 @@ def default_worktrees_root() -> Path:
 DEFAULT_WORKTREES = default_worktrees_root()
 HIVE_SECURITY_FILES = frozenset((
     'hive_arbiter.py', 'hive_paths.py', 'hive_test_ratchet.py', 'hive_test_integrity.py', 'hive_suite.py',
-    'hive_suite_parallel.py', 'ui_quality_gate.py', 'error_sanitizer.py',
+    'hive_suite_collect.py', 'hive_suite_parallel.py', 'ui_quality_gate.py', 'error_sanitizer.py',
     'hive_enforcer.py', 'hive_git_guard.py', 'hive_sterilization.py', 'hive_peer_mode.py', 'hive_worktree_guard.py',
     'hive_deploy_verbs.py', 'hive_loopback_http.py', 'hive_plain_report.py',
     'hive_shell_lex.py', 'hive_shell_text.py', 'hive_ssh_probe.py', 'hive_deploy_gate.py',
