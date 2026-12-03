@@ -403,11 +403,11 @@ def run(args: argparse.Namespace) -> Tuple[int, dict]:
     if args.command == 'audit':
         return hive_team_audit.record_audit(args.workspace, args.verdict, args.checked_files, args.note, args.base)
     if args.command == 'discuss':
-        extra = {} if args.order is None else {'order_path': args.order}
+        extra = {k: v for k, v in (('order_path', args.order), ('debate_mode', args.mode), ('topic', args.topic),
+                                   ('conversation_id', args.conversation), ('transcript_path', args.transcript)) if v is not None}
         return discuss_peer(args.workspace, args.brief, args.model, args.allow_edits, args.new_session,
                             args.arbiter_files, kind=args.kind, checkpoint=args.checkpoint, tcr=args.tcr,
-                            allow_test_deletion=args.allow_test_deletion, debate_mode=args.mode, topic=args.topic,
-                            conversation_id=args.conversation, transcript_path=args.transcript, **extra)
+                            allow_test_deletion=args.allow_test_deletion, **extra)
     if args.command == 'finish':
         extra = {} if args.override_disagreement is None else {'override_disagreement': args.override_disagreement}
         return finish_team_branch(args.workspace, args.merge, args.base, args.lesson_topic, args.lesson_text,
