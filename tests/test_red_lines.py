@@ -196,6 +196,12 @@ def test_sc01_clean_merge_probes_and_reversible_deploys_run_without_popups(tmp_p
     ('ssh -F none root@192.168.42.9 "pkill sshd"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "service ssh stop"', 'Class E'),
     ('scp ./interfaces root@192.168.42.9:/etc/network/interfaces', 'Class E'),
+    ('scp ./interfaces root@192.168.42.9:/etc/network/', 'Class E'),
+    ('scp ./k root@192.168.42.9:/root/.ssh/', 'Class E'),
+    ('scp -r ./sshcfg/ root@192.168.42.9:/etc/ssh', 'Class E'),
+    ('rsync -a ./etc/ root@192.168.42.9:/etc/', 'Class E'),
+    ('scp ./k root@192.168.42.12:/etc/ssh/sshd_config', 'Class E'),
+    ('ssh -F none root@192.168.42.17 "scp /tmp/k root@192.168.42.9:/root/.ssh/"', 'Class E'),
     ('pscp ./k root@192.168.42.9:/root/.ssh/authorized_keys', 'Class E'),
     ('rsync ./c root@192.168.42.9:/etc/ssh/sshd_config', 'Class E'),
     ('sftp root@192.168.42.9:/etc/pve/lxc/105.conf', 'Class E'),
@@ -224,6 +230,10 @@ def test_sc02_stop_list_negatives_and_missing_registry_fail_closed(tmp_path):
         'ssh -F none root@192.168.42.9 "pct rollback 108 pre_deploy"',
         'ssh -F none root@192.168.42.17 "systemctl restart despiecepro"',
         'ssh -F none root@192.168.42.9 "apt-get update && apt-get install -y curl"',
+        'scp root@192.168.42.9:/root/.ssh/authorized_keys ./backup_keys',
+        r'scp root@192.168.42.9:/root/.ssh/authorized_keys C:\Users\alanb\authorized_keys',
+        'scp ./sshd_config root@192.168.42.17:/etc/ssh/sshd_config',
+        'scp ./app.tgz root@192.168.42.9:/tmp/app.tgz',
     )
     for cmd in safe_cmds:
         assert hive_deploy_safety.irreversible_remote_reason(cmd, rb, hive_root=hive) is None, cmd

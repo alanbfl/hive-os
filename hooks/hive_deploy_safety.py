@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -32,6 +33,13 @@ ROLLBACK_RE = re.compile(r'\b(?:qm|pct)\s+rollback\s+(\d+)\b', re.IGNORECASE)
 NESTED_HOP_RE = re.compile(r'\b(?:ssh|plink|pct|qm|pvesh|pvesm|pveproxy|pve-cluster|corosync)\b', re.IGNORECASE)
 SSH_VAL_FLAGS = frozenset(('-F', '-p', '-l', '-i', '-o', '-c', '-J', '-W', '-b', '-e', '-m', '-S', '-D', '-L', '-R',
                            '-E', '-I', '-O', '-Q', '-B', '-w'))
+TRANSFER_BINS = frozenset(('scp', 'pscp', 'rsync', 'sftp'))
+TRANSFER_VAL_FLAGS = frozenset(('-F', '-P', '-i', '-o', '-c', '-l', '-S', '-J', '-D', '-b', '-B', '-R', '-s', '-e',
+                                '-T', '-pw', '--rsh', '--exclude', '--include', '--port', '--bwlimit', '--chmod',
+                                '--chown', '--files-from', '--temp-dir', '--backup-dir'))
+URI_DEST_RE = re.compile(r'^(?:scp|sftp|rsync)://(?:[^@/]+@)?(\[[^\]]+\]|[^/:]+)(?::\d+)?(/.*)?$', re.I)
+REMOTE_DEST_RE = re.compile(r'^(?:[^@:/\\]+@)?(\[[^\]]+\]|[^:/\\]+):(.*)$')
+WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:[\\/]')
 
 CLASS_C_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('mkfs', re.compile(r'\bmkfs(?:\.\w+)?\b', re.I)),
@@ -62,9 +70,6 @@ CLASS_E_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('net-ssh-config-write', re.compile(
         r'(?:>|>>|\b(?:tee|sed\s+-i|mv|cp|rm|truncate)\b)[^\n]*'
         r'(?:/etc/network/interfaces|authorized_keys|sshd_config|/etc/pve/(?:lxc|qemu-server)/\d+\.conf)', re.I)),
-    ('net-ssh-config-transfer', re.compile(
-        r'\b(?:scp|pscp|rsync|sftp)\b[^\n]*:(?:/etc/network/interfaces\b|\S*authorized_keys\b|'
-        r'\S*sshd_config\b|/etc/pve/(?:lxc|qemu-server)/\d+\.conf\b)', re.I)),
     ('ifdown-ifreload', re.compile(r'\b(?:ifdown|ifreload)\b', re.I)),
     ('ip-link-down', re.compile(r'\bip\s+link\s+set\s+(?:dev\s+)?\S+\s+down\b', re.I)),
     ('firewall-lockout', re.compile(
@@ -188,21 +193,79 @@ def _extract_ssh_target_and_payload(raw_cmdline: str) -> Optional[Tuple[str, str
     return None
 
 
+def _is_non_edge_active_ip(host: str, registry: Dict[str, Any]) -> bool:
+    return (bool(registry.get('available')) and bool(IPV4_RE.match(host))
+            and host in (registry.get('active_ips') or ()) and host not in (registry.get('edge_ips') or ()))
+
+
 def _targets_edge_or_host(raw_cmdline: str, _views: Tuple[str, str, str], registry: Dict[str, Any]) -> bool:
     '''Fails closed into Class E unless single ssh statement targets a known non-edge active IP with no nested hop.'''
-    if not registry.get('available'):
-        return True
     parsed = _extract_ssh_target_and_payload(raw_cmdline)
     if parsed is None:
         return True
     ssh_host, payload = parsed
-    if not IPV4_RE.match(ssh_host):
+    return (not _is_non_edge_active_ip(ssh_host, registry)) or bool(NESTED_HOP_RE.search(payload))
+
+
+def _parse_remote_dest(dest: str) -> Optional[Tuple[str, str]]:
+    if (m := URI_DEST_RE.match(dest)):
+        return m.group(1).strip('[]').lower(), m.group(2) or '/'
+    if WIN_DRIVE_RE.match(dest) or dest.startswith(('/', '.', '~')):
+        return None
+    if (m := REMOTE_DEST_RE.match(dest)):
+        return m.group(1).strip('[]').lower(), m.group(2)
+    return None
+
+
+def _is_sensitive_remote_path(path: str) -> bool:
+    raw = path.strip().replace('\\', '/')
+    if not raw or raw in ('.', '~', '~/'):
         return True
-    if ssh_host in (registry.get('edge_ips') or ()) or ssh_host not in (registry.get('active_ips') or ()):
+    norm = posixpath.normpath(raw).lower()
+    if norm in ('/', '/etc', '/root', '.ssh', '~/.ssh') or any(
+            norm == p or norm.startswith(p + '/') for p in ('/etc/network', '/etc/ssh', '/etc/pve', '/root/.ssh')):
         return True
-    if NESTED_HOP_RE.search(payload):
-        return True
-    return False
+    parts = [p for p in norm.split('/') if p]
+    return '.ssh' in parts or (bool(parts) and parts[-1] in ('authorized_keys', 'sshd_config'))
+
+
+def _transfer_lockout_reason(raw_cmdline: str, registry: Dict[str, Any]) -> Optional[str]:
+    '''Flags scp/pscp/rsync/sftp uploads to sensitive host/edge config dirs/files; permits downloads and non-edge IPs.'''
+    checks: List[Tuple[str, Optional[str]]] = [(raw_cmdline, None)]
+    parsed_ssh = _extract_ssh_target_and_payload(raw_cmdline)
+    if parsed_ssh and parsed_ssh[1]:
+        checks.append((parsed_ssh[1], parsed_ssh[0]))
+    for text, local_host in checks:
+        for stmt in split_statements_all(text):
+            s = stmt.strip()
+            if not s:
+                continue
+            try:
+                toks = [t.replace('"', '').replace("'", '') for t in shlex.split(s, posix=False)]
+            except ValueError:
+                if os.path.basename(s.split()[0]).lower().removesuffix('.exe') in TRANSFER_BINS:
+                    return 'Class E (host/edge lockout risk: net-ssh-config-transfer)'
+                continue
+            if not toks or os.path.basename(toks[0]).lower().removesuffix('.exe') not in TRANSFER_BINS:
+                continue
+            pos: List[str] = []
+            i = 1
+            while i < len(toks):
+                if toks[i] == '--':
+                    pos.extend(toks[i + 1:])
+                    break
+                if toks[i].startswith('-'):
+                    i += 2 if toks[i] in TRANSFER_VAL_FLAGS else 1
+                    continue
+                pos.append(toks[i])
+                i += 1
+            if not pos:
+                continue
+            remote = _parse_remote_dest(pos[-1])
+            host, rpath = remote if remote is not None else ((local_host, pos[-1]) if local_host else (None, ''))
+            if host and not _is_non_edge_active_ip(host, registry) and _is_sensitive_remote_path(rpath):
+                return 'Class E (host/edge lockout risk: net-ssh-config-transfer)'
+    return None
 
 
 def irreversible_remote_reason(raw_cmdline: str, rb_fields: Optional[Dict[str, str]] = None,
@@ -258,6 +321,8 @@ def irreversible_remote_reason(raw_cmdline: str, rb_fields: Optional[Dict[str, s
                 return 'Class D (destroying data: %s)' % label
 
     # Class E: Lockout on Proxmox host or Edge/VPN node (or unresolvable hostname alias)
+    if (transfer_reason := _transfer_lockout_reason(raw_cmdline, registry)):
+        return transfer_reason
     if _targets_edge_or_host(raw_cmdline, views, registry):
         for view in views:
             for label, pat in CLASS_E_PATTERNS:
