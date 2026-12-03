@@ -33,6 +33,7 @@ import hive_team_audit
 from hive_team_audit import (KIND_NOTES, PEER_DIRECTIVE, READ_ONLY_NOTE, RELAY_NOTE, extract_verdict, parse_mode_instruction,
                             parse_reply, parse_reply_meta)
 import hive_team_finish
+import hive_team_prune
 import hive_team_worktree
 PROTECTED_BRANCHES = ('main', 'master', 'head')
 SESSION_RELATIVE = Path('.scratchpad') / 'team_session.json'
@@ -378,13 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ('--base', '--lesson-topic', '--lesson-text', '--override-disagreement'):
         finish.add_argument(flag, default=None)
     finish.add_argument('--lesson-source', choices=LESSON_SOURCES, default='TEAM_DEBATE')
-    tree = add_command(sub, 'worktree')
-    tree.add_argument('slug')
-    tree.add_argument('--worktrees-root', default=None)
-    prune = add_command(sub, 'prune-worktrees')
-    prune.add_argument('--base', default=None)
-    prune.add_argument('--worktrees-root', default=None)
-    prune.add_argument('--dry-run', action='store_true')
+    hive_team_prune.register_prune_parser(add_command, sub)
     audit = add_command(sub, 'audit')
     audit.add_argument('--verdict', required=True, choices=hive_team_audit.AUDIT_VERDICTS)
     audit.add_argument('--checked-files', nargs='+', required=True)
@@ -404,8 +399,7 @@ def run(args: argparse.Namespace) -> Tuple[int, dict]:
     if args.command == 'worktree':
         return EXIT_OK, hive_team_worktree.create_worktree(args.workspace, args.slug, args.worktrees_root)
     if args.command == 'prune-worktrees':
-        return EXIT_OK, hive_team_worktree.prune_merged_worktrees(
-            args.workspace, args.worktrees_root, args.base, args.dry_run)
+        return EXIT_OK, hive_team_prune.prune_merged_worktrees(args.workspace, args.worktrees_root, args.base, args.dry_run)
     if args.command == 'audit':
         return hive_team_audit.record_audit(args.workspace, args.verdict, args.checked_files, args.note, args.base)
     if args.command == 'discuss':

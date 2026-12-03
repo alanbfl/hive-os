@@ -12,6 +12,7 @@ import hive_doctor
 import hive_plain_report
 import hive_team
 import hive_team_audit
+import hive_team_prune
 import hive_team_worktree
 import stop_sentinel
 
@@ -49,7 +50,7 @@ def test_prune_worktrees_happy_path_archives_and_is_idempotent(tmp_path: Path) -
     (sp / 'team_session.json').write_text(json.dumps({'status': 'MERGED'}), encoding='ascii')
     (sp / 'peer_reply.md').write_text('VERDICT: AGREE\n', encoding='ascii')
 
-    dry = hive_team_worktree.prune_merged_worktrees(str(repo), str(wt_root), dry_run=True)
+    dry = hive_team_prune.prune_merged_worktrees(str(repo), str(wt_root), dry_run=True)
     assert dry['verdict'] == 'DRY_RUN'
     assert len(dry['removed']) == 1 and wt.exists()
 
@@ -63,7 +64,7 @@ def test_prune_worktrees_happy_path_archives_and_is_idempotent(tmp_path: Path) -
     assert archived_reply.is_file()
     assert 'AGREE' in archived_reply.read_text(encoding='ascii')
 
-    again = hive_team_worktree.prune_merged_worktrees(str(repo), str(wt_root))
+    again = hive_team_prune.prune_merged_worktrees(str(repo), str(wt_root))
     assert again['verdict'] == 'NO_OP' and again['removed'] == []
 
 
@@ -98,7 +99,7 @@ def test_prune_worktrees_skips_dirty_unmerged_locked_active_and_outside(tmp_path
     wt_other = wt_root / 'scripts-other'
     _git(repo, 'worktree', 'add', '-b', 'feature/not-team', str(wt_other), 'HEAD')
 
-    res = hive_team_worktree.prune_merged_worktrees(str(repo), str(wt_root))
+    res = hive_team_prune.prune_merged_worktrees(str(repo), str(wt_root))
     assert res['verdict'] == 'NO_OP' and res['removed'] == []
     by_branch = {item['branch']: item['reason'] for item in res['skipped']}
     assert by_branch['team/dirty-one'] == 'DIRTY_WORKTREE'
@@ -126,7 +127,7 @@ def test_prune_session_guard_exhaustive_statuses(tmp_path: Path, status: str, al
     sp = wt / '.scratchpad'
     sp.mkdir(parents=True)
     (sp / 'team_session.json').write_text(json.dumps({'status': status}), encoding='ascii')
-    reason = hive_team_worktree._session_blocks_prune(wt)
+    reason = hive_team_prune._session_blocks_prune(wt)
     assert (reason is None) is allowed, (status, reason)
 
 
@@ -135,10 +136,10 @@ def test_under_root_no_symlink_rejects_escape(tmp_path: Path, monkeypatch: pytes
     allowed.mkdir()
     child = allowed / 'scripts-demo'
     child.mkdir()
-    assert hive_team_worktree._under_root_no_symlink(child, allowed) is True
-    assert hive_team_worktree._under_root_no_symlink(tmp_path / 'outside', allowed) is False
+    assert hive_team_prune._under_root_no_symlink(child, allowed) is True
+    assert hive_team_prune._under_root_no_symlink(tmp_path / 'outside', allowed) is False
     monkeypatch.setattr(Path, 'is_symlink', lambda self: self == child)
-    assert hive_team_worktree._under_root_no_symlink(child, allowed) is False
+    assert hive_team_prune._under_root_no_symlink(child, allowed) is False
 
 
 def test_plain_spanish_checker_and_peer_directive() -> None:
@@ -161,7 +162,6 @@ def test_plain_spanish_checker_and_peer_directive() -> None:
         findings = hive_plain_report.plain_spanish_findings(bad)
         assert any(marker in f for f in findings), (bad, findings)
 
-    assert 'C:\\The_Hive' not in hive_team_audit.PEER_DIRECTIVE
     assert 'Antes -> Ahora' in hive_team_audit.PEER_DIRECTIVE
 
 

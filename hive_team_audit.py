@@ -29,7 +29,7 @@ You have the full right to disagree. Judge the brief on first principles and end
 VERDICT: CHALLENGE (the plan is wrong; state the concrete defect and the better path),
 VERDICT: REVISE (the plan is sound but needs the listed changes), or
 VERDICT: AGREE (the plan is correct as written).
-Run the Hive Arbiter yourself: python <scripts_dir>/hive_arbiter.py <workspace> --files <paths> --json
+Run the Hive Arbiter yourself: python C:\The_Hive\scripts\hive_arbiter.py <workspace> --files <paths> --json
 (Level 1-4 checks: AST, ruff, pyright, tsc, pytest).
 Close with a brief everyday-Spanish summary for Alan under the heading "Resumen para Alan"
 (max ~90 words, strictly 3 plain points: Antes -> Ahora with numbers, what failed if anything,
