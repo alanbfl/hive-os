@@ -80,17 +80,16 @@ def parse_infrastructure(hive_root: Optional[Path]) -> Dict[str, Any]:
     if lines is None:
         return {'available': False, 'active': [], 'retired': []}
     sec: Dict[str, List[Dict[str, Any]]] = {'lxcs': [], 'vms': [], 'retired': []}
-    sname: Optional[str] = None
-    cur: Optional[Dict[str, Any]] = None
-    indent, in_aliases = 0, False
+    sname, cur, indent, in_aliases = None, None, 0, False
     for raw in lines:
         if not raw.strip() or raw.lstrip().startswith('#'):
             continue
         if (top := TOP_KEY_RE.match(raw)):
             sname, cur, in_aliases = (top.group(1) if top.group(1) in sec else None), None, False
         elif sname and (st := ITEM_START_RE.match(raw)) and (cur is None or len(st.group(1)) <= indent):
-            indent, cur, in_aliases = len(st.group(1)), {st.group(2): _scalar(st.group(3))}, False
-            sec[sname].append(cur)
+            item: Dict[str, Any] = {st.group(2): _scalar(st.group(3))}
+            indent, cur, in_aliases = len(st.group(1)), item, False
+            sec[sname].append(item)
         elif cur is not None:
             if in_aliases and (sub := SUB_LIST_RE.match(raw)) and len(sub.group(1)) > indent:
                 cur['aliases'] = list(cur.get('aliases') or []) + [_scalar(sub.group(2))]
@@ -154,15 +153,18 @@ def prepare_debate_context(brief_text: str, debate_mode: Optional[str], topic: O
                            conversation_id: Optional[str] = None, transcript_path: Optional[str] = None,
                            require_transcript: bool = False,
                            ) -> Tuple[Optional[str], bool, Optional[str], Dict[str, Any], List[str], int]:
-    '''Validates design brief, applies topic isolation, and loads ground truth.'''
+    '''Validates design brief, applies topic isolation, and builds the symmetric context pack.'''
     if (err := validate_design_brief(brief_text, debate_mode)):
         return err, new_session, topic, {}, [], 0
     eff_new, norm_topic, terr = apply_topic_state(state, topic, new_session, now_iso_fn)
     if terr:
         return terr, new_session, None, {}, [], 0
     infra = parse_infrastructure(hive_root)
-    truth = format_ground_truth(infra)
-    return None, eff_new, norm_topic, infra, ([truth] if truth else []), 0
+    import hive_context_pack
+    perr, pack, pchars = hive_context_pack.build_context_pack(
+        hive_root, format_ground_truth(infra), allow_edits, brief_path, conversation_id, transcript_path,
+        state.get('topic_started_at') if norm_topic else None, debate_mode == 'design' and require_transcript and not allow_edits)
+    return (perr, eff_new, norm_topic, infra, [], 0) if perr else (None, eff_new, norm_topic, infra, ([pack] if pack else []), pchars)
 
 def extra_result_fields(entry: dict) -> Dict[str, Any]:
     return {k: entry[k] for k in EXTRA_KEYS if k in entry}

@@ -473,6 +473,10 @@ def process_pre_invocation(payload):
             memory_blocks.append(weekly)
             alert_count += 1
 
+        conv_id = payload.get('conversationId')
+        if isinstance(conv_id, str) and conv_id.strip():
+            memory_blocks.append('Conversation ID for hive_team.py discuss: --conversation ' + conv_id.strip())
+
         # The L0 identity is injected on every turn, with or without a resolvable workspace.
         identity_block = '\n'.join(['[L0 SOVEREIGN ARCHITECT IDENTITY]', L0_IDENTITY, L0_HARD_CONSTRAINTS,
                                     L0_ANTI_SYCOPHANCY, L0_POLYREPO_MANDATE, L0_MULTI_SCENARIO_MANDATE])
