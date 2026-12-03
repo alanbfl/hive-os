@@ -3,6 +3,7 @@ checkout resolution, base cleanliness, cumulative base-to-HEAD diff inspection (
 line ranges, security or verifier touches) and the fast-forward-only merge. Stdlib only.'''
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import shutil
@@ -234,7 +235,11 @@ def _under_root_no_symlink(candidate: Path, allowed_root: Path) -> bool:
         return False
 
 
+PRUNABLE_SESSION_STATUSES = frozenset(('STOPPED', 'MERGED'))
+
+
 def _session_blocks_prune(wt_path: Path) -> Optional[str]:
+    '''Allows prune only when no session file exists or its status is strictly STOPPED or MERGED.'''
     session_file = wt_path / '.scratchpad' / 'team_session.json'
     if not session_file.is_file():
         return None
@@ -242,8 +247,9 @@ def _session_blocks_prune(wt_path: Path) -> Optional[str]:
         data = json.loads(session_file.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return 'SESSION_UNREADABLE'
-    if isinstance(data, dict) and data.get('status') in ('ACTIVE', 'EDITING'):
-        return 'ACTIVE_SESSION'
+    status = data.get('status') if isinstance(data, dict) else None
+    if status not in PRUNABLE_SESSION_STATUSES:
+        return 'ACTIVE_OR_PAUSED_SESSION:' + str(status or 'UNKNOWN')
     return None
 
 
@@ -269,7 +275,8 @@ def _archive_scratchpad(wt_path: Path, primary: Path) -> Optional[str]:
     has_files = any(src.rglob('*'))
     dest: Optional[Path] = None
     if has_files:
-        dest = primary / '.scratchpad' / 'worktree_archive' / wt_path.name
+        stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        dest = primary / '.scratchpad' / 'worktree_archive' / (wt_path.name + '_' + stamp)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, dest, dirs_exist_ok=True)
     shutil.rmtree(src)

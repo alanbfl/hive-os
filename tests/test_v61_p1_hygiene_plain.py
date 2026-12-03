@@ -58,7 +58,8 @@ def test_prune_worktrees_happy_path_archives_and_is_idempotent(tmp_path: Path) -
     ))
     assert code == 0 and res['verdict'] == 'PRUNED'
     assert len(res['removed']) == 1 and not wt.exists()
-    archived_reply = repo / '.scratchpad' / 'worktree_archive' / wt.name / 'peer_reply.md'
+    assert len(res['archived']) == 1
+    archived_reply = Path(res['archived'][0]) / 'peer_reply.md'
     assert archived_reply.is_file()
     assert 'AGREE' in archived_reply.read_text(encoding='ascii')
 
@@ -103,11 +104,30 @@ def test_prune_worktrees_skips_dirty_unmerged_locked_active_and_outside(tmp_path
     assert by_branch['team/dirty-one'] == 'DIRTY_WORKTREE'
     assert by_branch['team/unmerged-one'] == 'UNMERGED_OR_SQUASHED'
     assert by_branch['team/locked-one'] == 'LOCKED'
-    assert by_branch['team/active-one'] == 'ACTIVE_SESSION'
+    assert by_branch['team/active-one'] == 'ACTIVE_OR_PAUSED_SESSION:ACTIVE'
     assert by_branch['team/outside-one'] == 'OUTSIDE_WORKTREES_ROOT'
     assert by_branch['feature/not-team'] == 'NOT_TEAM_BRANCH'
     assert (wt_dirty / 'untracked.txt').is_file()
     _git(repo, 'worktree', 'unlock', str(wt_locked))
+
+
+@pytest.mark.parametrize('status, allowed', (
+    ('ACTIVE', False),
+    ('EDITING', False),
+    ('PAUSED_LIMIT', False),
+    ('PAUSED_DEAD_LOOP', False),
+    ('PAUSED_RATE_LIMIT', False),
+    ('PAUSED_WEEKLY_CAP', False),
+    ('STOPPED', True),
+    ('MERGED', True),
+))
+def test_prune_session_guard_exhaustive_statuses(tmp_path: Path, status: str, allowed: bool) -> None:
+    wt = tmp_path / 'wt'
+    sp = wt / '.scratchpad'
+    sp.mkdir(parents=True)
+    (sp / 'team_session.json').write_text(json.dumps({'status': status}), encoding='ascii')
+    reason = hive_team_worktree._session_blocks_prune(wt)
+    assert (reason is None) is allowed, (status, reason)
 
 
 def test_under_root_no_symlink_rejects_escape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,6 +155,7 @@ def test_plain_spanish_checker_and_peer_directive() -> None:
         ('Actualizamos settings.json con exito.', 'extension'),
         ('Revisamos prune_merged_worktrees y paso.', 'identifier'),
         ('El arbiter y pytest salieron verdes.', 'jargon'),
+        ('VERDICT: AGREE al final del texto.', 'jargon'),
         (' '.join(['palabra'] * 130), 'budget'),
     ):
         findings = hive_plain_report.plain_spanish_findings(bad)

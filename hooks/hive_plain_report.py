@@ -1,8 +1,8 @@
 '''Plain-Spanish report checker for The Hive summaries addressed to Alan.
 
-Pure stdlib brick shared by hooks/stop_sentinel.py and hive_team_audit.py to flag
-technical jargon, raw file paths, backticks, snake_case identifiers, and file
-extensions inside a 'Resumen para Alan' block without ever deadlocking verbatim quotes.
+Pure stdlib brick imported by hooks/stop_sentinel.py to flag technical jargon,
+raw file paths, backticks, snake_case identifiers, and file extensions inside a
+'Resumen para Alan' block without ever deadlocking verbatim quotes.
 '''
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ CODE_EXT_RE = re.compile(
 )
 SNAKE_CASE_RE = re.compile(r'\b[a-z][a-z0-9]*_[a-z0-9_]+\b')
 JARGON_RE = re.compile(
-    r'\b(?:pytest|pyright|ruff|arbiter|worktree|regex|verdict:|exit\s*\d+|returncode|traceback|stdout|stderr|sha256)\b',
+    r'\bverdict\s*:|\b(?:pytest|pyright|ruff|arbiter|worktree|regex|exit\s*\d+|returncode|traceback|stdout|stderr|sha256)\b',
     re.IGNORECASE,
 )
 

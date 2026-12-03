@@ -178,8 +178,11 @@ def test_sc01_directives_constitutions_and_live_memory():
     assert knowledge_linter.check_prompt_hygiene(str(CLAUDE)) == []
     raw = LIVE_MEMORY.read_bytes()
     assert raw.decode('ascii') and b'\r' not in raw
-    rendered = lessons_manager.format_live_memory(root=Path(hive_recall.HIVE_ROOT_DIR))
-    assert 0 < len(rendered.encode('ascii')) <= lessons_manager.MAX_LIVE_BYTES
+    hive_root = Path(hive_recall.HIVE_ROOT_DIR)
+    for project in (None, 'GLOBAL', '3D', 'scripts'):
+        capped = lessons_manager.format_live_memory(project, root=hive_root, max_bytes=2047)
+        uncapped = lessons_manager.format_live_memory(project, root=hive_root, max_bytes=100000)
+        assert capped == uncapped and 0 < len(capped.encode('ascii')) <= 2047, project
     assert b'[GLOBAL|peer-design-first|ALAN]' in raw and b'hive_team.py discuss' in raw and b'diagnos' in raw
 
 
