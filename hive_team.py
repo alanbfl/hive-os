@@ -21,11 +21,13 @@ from pathlib import Path
 from typing import Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+for _path_dir in (SCRIPTS_DIR, SCRIPTS_DIR / 'hooks'):
+    if str(_path_dir) not in sys.path:
+        sys.path.insert(0, str(_path_dir))
 from hive_team_git import (CHANGE_KINDS, EXIT_USAGE, TEAM_PREFIX, TeamError, apply_test_ratchet, changed_code_files,
                           checkpoint_round, current_branch, git, require_team_branch, require_workspace,
                           tcr_revert_round, untracked_files, working_tree_hash)
+import hive_debate_gate
 import hive_order_hash
 import hive_peer_telemetry
 import hive_rate_limit
@@ -290,29 +292,14 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
         if outcome is not None:
             attempt_verdict = str(outcome[1].get('verdict'))
             return outcome
-        text, session_id = parse_reply(stdout)
-        reply = root / REPLY_RELATIVE
-        reply.parent.mkdir(parents=True, exist_ok=True)
-        reply.write_text(text, encoding='utf-8', newline='\n')
-        verdict = extract_verdict(text)
-        attempt_ok, attempt_verdict = True, verdict
-        state.update(current_round=int(state.get('current_round') or 0) + 1, branch=branch,
-                     claude_session_id=session_id or state.get('claude_session_id'))
-        entry = {'round': state['current_round'], 'verdict': verdict, 'allow_edits': allow_edits, 'kind': kind,
-                 'model': model, 'at': now_iso(), 'summary': ' '.join(text.split())[:SUMMARY_CHARS]}
-        entry.update(({'allow_test_deletion': True} if allow_test_deletion else {}), **order_field)
-        if allow_edits:
-            entry.update(pre_edit_head=pre_head, post_edit_tree=working_tree_hash(root), live_integrity_ok=True)
         enforce = runner is None if enforce_hunk_citations is None else enforce_hunk_citations
-        cited = None if allow_edits or not enforce else hive_team_audit.review_citations(root, text)
-        if cited is not None:
-            entry['hunk_citations_verified'] = cited
-        state['debate_log'] = (list(state.get('debate_log') or []) + [entry])[-DEBATE_LOG_LIMIT:]
-        if cited is False:
-            save_session(str(root), state)
-            attempt_verdict = 'HOLLOW_REVIEW'
-            return EXIT_FAIL, {'verdict': 'HOLLOW_REVIEW', 'exit_code': EXIT_FAIL, 'status': state['status'],
-                               'detail': 'read-only review lacks a path:line citation inside each changed diff hunk'}
+        reply, verdict, entry, early = hive_debate_gate.record_peer_reply(
+            root, REPLY_RELATIVE, stdout, state, branch, allow_edits, kind, model, allow_test_deletion,
+            order_field, pre_head, enforce, SUMMARY_CHARS, DEBATE_LOG_LIMIT, EXIT_FAIL, parse_reply,
+            extract_verdict, now_iso, working_tree_hash, hive_team_audit.review_citations, save_session)
+        attempt_ok, attempt_verdict = True, verdict
+        if early is not None:
+            return early
         arbiter_verdict, arbiter_findings = None, []
         files = list(arbiter_files or []) or (changed_code_files(root) if allow_edits else [])
         if allow_edits and files:
