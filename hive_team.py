@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 for _path_dir in (SCRIPTS_DIR, SCRIPTS_DIR / 'hooks'):
@@ -70,13 +70,7 @@ def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
 
 def sanitize_slug(slug: str) -> str:
-    value = (slug or '').strip().lower()
-    if value.startswith(TEAM_PREFIX):
-        value = value[len(TEAM_PREFIX):]
-    value = re.sub(r'-{2,}', '-', SLUG_INVALID_RE.sub('-', value)).strip('-_')
-    if not value or value in PROTECTED_BRANCHES:
-        raise TeamError('invalid team slug %r: use [a-z0-9_-] and never main or master' % slug)
-    return value
+    return hive_team_worktree.clean_slug(slug)
 
 def create_team_branch(workspace: str, slug: str) -> dict:
     '''Switches to team/<slug>, creating it from HEAD only when it does not exist yet.'''
@@ -107,12 +101,9 @@ def save_session(workspace: str, state: dict) -> dict:
 
 def new_state(mode: str, branch: Optional[str], max_rounds: int, no_freeze: bool = False) -> dict:
     stamp = now_iso()
-    state = {'mode': mode, 'status': STATUS_ACTIVE, 'branch': branch, 'max_rounds': max_rounds, 'current_round': 0,
-             'consecutive_same_errors': 0, 'last_error_sig': '', 'claude_session_id': None, 'started_at': stamp,
-             'updated_at': stamp, 'debate_log': []}
-    if no_freeze:
-        state['no_freeze'] = True
-    return state
+    return {'mode': mode, 'status': STATUS_ACTIVE, 'branch': branch, 'max_rounds': max_rounds, 'current_round': 0,
+            'consecutive_same_errors': 0, 'last_error_sig': '', 'claude_session_id': None, 'started_at': stamp,
+            'updated_at': stamp, 'debate_log': [], **({'no_freeze': True} if no_freeze else {})}
 
 def start_session(workspace: str, mode: str, max_rounds: Optional[int] = None,
                   instruction: Optional[str] = None, no_freeze: bool = False) -> dict:
@@ -344,7 +335,6 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
 
 class TeamParser(argparse.ArgumentParser):
     '''Reports CLI errors as one POSIX line with exit 2 and disables abbreviated long flags (allow_abbrev=False).'''
-
     def __init__(self, *args, **kwargs) -> None:
         kwargs['allow_abbrev'] = False
         super().__init__(*args, **kwargs)
@@ -373,13 +363,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_command(actions, 'stop').add_argument('--reason', default=None)
     discuss = add_command(sub, 'discuss')
     discuss.add_argument('--brief', required=True)
-    discuss.add_argument('--order', default=None)
     discuss.add_argument('--model', choices=MODELS, default=None)
     discuss.add_argument('--arbiter-files', nargs='+', default=None)
     discuss.add_argument('--kind', choices=CHANGE_KINDS, default='behavioral')
     for flag in ('--allow-edits', '--new-session', '--checkpoint', '--tcr', '--allow-test-deletion'):
         discuss.add_argument(flag, action='store_true')
-    for flag in ('--mode', '--topic', '--conversation', '--transcript'):
+    for flag in ('--order', '--mode', '--topic', '--conversation', '--transcript'):
         discuss.add_argument(flag, default=None)
     finish = add_command(sub, 'finish')
     for flag in ('--allow-test-deletion', '--allow-red-line-change', '--merge'):
@@ -417,14 +406,14 @@ def run(args: argparse.Namespace) -> Tuple[int, dict]:
                             args.arbiter_files, kind=args.kind, checkpoint=args.checkpoint, tcr=args.tcr,
                             allow_test_deletion=args.allow_test_deletion, **extra)
     if args.command == 'finish':
-        extra = {} if args.override_disagreement is None else {'override_disagreement': args.override_disagreement}
-        if args.allow_red_line_change:
-            extra['allow_red_line_change'] = True
+        extra: Dict[str, Any] = {**({'override_disagreement': args.override_disagreement}
+                                    if args.override_disagreement is not None else {}),
+                                 **({'allow_red_line_change': True} if args.allow_red_line_change else {})}
         return finish_team_branch(args.workspace, args.merge, args.base, args.lesson_topic, args.lesson_text,
                                   args.lesson_source, allow_test_deletion=args.allow_test_deletion, **extra)
     if args.action == 'start':
-        start_extra = {'no_freeze': True} if args.no_freeze else {}
-        return EXIT_OK, start_session(args.workspace, args.mode, args.max_rounds, args.parse_instruction, **start_extra)
+        return EXIT_OK, start_session(args.workspace, args.mode, args.max_rounds, args.parse_instruction,
+                                      **({'no_freeze': True} if args.no_freeze else {}))
     if args.action == 'stop':
         return EXIT_OK, stop_session(args.workspace, args.reason) or {'status': 'NO_SESSION'}
     return EXIT_OK, load_session(str(require_workspace(args.workspace))) or {'status': 'NO_SESSION'}

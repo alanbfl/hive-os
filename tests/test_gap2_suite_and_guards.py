@@ -284,9 +284,12 @@ def test_sc03_conftest_deselection_is_test_not_executed(tmp_path):
     review(repo, tmp_path)
     main_before = git(repo, 'rev-parse', 'main')
     code, outcome = hive_team.finish_team_branch(str(repo), merge=True, arbiter=pass_arbiter)
-    assert (code, outcome['verdict'], outcome['merged']) == (1, 'ARBITER_FAILED', False)
+    assert (code, outcome['verdict'], outcome['merged']) == (1, 'RED_LINE_CHANGE', False)
+    code1, outcome1 = hive_team.finish_team_branch(str(repo), merge=True, arbiter=pass_arbiter,
+                                                   allow_red_line_change=True)
+    assert (code1, outcome1['verdict'], outcome1['merged']) == (1, 'ARBITER_FAILED', False)
     code2, outcome2 = hive_team.finish_team_branch(str(repo), merge=True, arbiter=pass_arbiter,
-                                                   allow_test_deletion=True)
+                                                   allow_red_line_change=True, allow_test_deletion=True)
     assert (code2, outcome2['verdict'], outcome2['merged']) == (1, 'SUITE_FAILED', False)
     assert git(repo, 'rev-parse', 'main') == main_before
 

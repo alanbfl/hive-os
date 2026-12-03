@@ -236,7 +236,8 @@ def test_sc03_security_touch_escalates_to_opus_read_only_agree(lane):
     assert (code, out['verdict']) == (1, 'SECURITY_ARCH') and 'hive_arbiter.py' in out['detail']
     assert review(lane, 'hive_arbiter.py:1 sound.\nVERDICT: AGREE', model='opus')[0] == 0
     assert audit.lane_b_eligible(lane.tree, 'main')[0] is True
-    assert finish(lane)[1]['verdict'] == 'MERGED'
+    assert finish(lane)[1]['verdict'] == 'RED_LINE_CHANGE'
+    assert finish(lane, allow_red_line_change=True)[1]['verdict'] == 'MERGED'
 
 
 @pytest.mark.parametrize('name', sorted(wt.SECURITY_FILES) + ['.hive/suite.json'])
@@ -287,7 +288,8 @@ def test_sc03_finish_loads_verifiers_from_live_dir_not_worktree(lane, monkeypatc
     monkeypatch.syspath_prepend(str(lane.tree))
     for name in fin.VERIFIERS:
         monkeypatch.delitem(sys.modules, name, raising=False)
-    code, out = finish(lane)
+    assert finish(lane)[1]['verdict'] == 'RED_LINE_CHANGE'
+    code, out = finish(lane, allow_red_line_change=True)
     assert (code, out['verdict']) == (0, 'MERGED') and not mark.exists()
     for name in fin.VERIFIERS:
         assert Path(str(sys.modules[name].__file__)).resolve() == (fin.LIVE_DIR / (name + '.py')).resolve()
