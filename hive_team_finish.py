@@ -18,6 +18,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import hive_peer_telemetry
 import hive_team_audit
 import hive_team_worktree
+import lessons_manager
 from hive_team_git import (SCRATCH_PREFIX, TeamError, all_changed_files, changed_code_files, git, git_lines, head_tree,
                           require_team_branch, require_workspace, resolve_base, working_tree_hash)
 
@@ -75,7 +76,6 @@ def record_lesson(root: Path, topic: Optional[str], text: Optional[str], source:
                   live_root: Optional[Path], dry_run: bool = False) -> Optional[dict]:
     if not topic or not text:
         return None
-    import lessons_manager
     project_root = hive_team_worktree.primary_root(root)
     try:
         return lessons_manager.record_live_lesson(
