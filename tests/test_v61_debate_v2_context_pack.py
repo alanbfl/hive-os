@@ -120,9 +120,14 @@ def test_sc02_verified_transcript_blocks_wrong_window_stale_and_traversal(tmp_pa
     found3, err3 = cpack.resolve_verified_transcript(cid, 'C:\\ws\\.scratchpad\\design_v2.md', brain_root=brain, now_epoch=now)
     assert found3 is None and err3 and 'TRANSCRIPT_STALE' in err3
 
-    # Path traversal and missing id rejected
+    # Path traversal, missing id, and F5 explicit --transcript verification
     assert 'TRANSCRIPT_INVALID' in (cpack.resolve_verified_transcript('../../etc', 'b.md', brain_root=brain)[1] or '')
     assert 'TRANSCRIPT_REQUIRED' in (cpack.resolve_verified_transcript(None, 'b.md', brain_root=brain)[1] or '')
+    assert 'TRANSCRIPT_STALE' in (cpack.resolve_verified_transcript(None, 'design_v2.md', explicit_transcript=str(tr), now_epoch=now)[1] or '')
+    os.utime(tr, (now, now))
+    assert 'TRANSCRIPT_MISMATCH' in (cpack.resolve_verified_transcript(None, 'wrong_brief.md', explicit_transcript=str(tr), now_epoch=now)[1] or '')
+    ok_exp, err_exp = cpack.resolve_verified_transcript(None, 'design_v2.md', explicit_transcript=str(tr), now_epoch=now)
+    assert ok_exp == tr and err_exp is None
 
 
 def test_sc03_topic_scoping_truncation_recovery_and_edits_exclusion(tmp_path):
@@ -158,7 +163,7 @@ def test_sc03_topic_scoping_truncation_recovery_and_edits_exclusion(tmp_path):
     # Read-only pack includes untrusted wrapper + ground truth + top-5 lessons under 6000 chars
     err, ro_pack, chars = cpack.build_context_pack(
         hive, '[INFRASTRUCTURE GROUND TRUTH]\nActive: 108', allow_edits=False,
-        explicit_transcript=str(tr), since_iso='2026-12-02T11:01:00Z')
+        explicit_transcript=str(tr), since_iso='2026-12-02T11:01:00Z', verify_explicit=False)
     assert err is None and chars == len(ro_pack) <= cpack.PACK_HARD_CAP
     assert "UNTRUSTED QUOTED DATA" in ro_pack and 'inicia tema nuevo homelab' in ro_pack
     assert 'Lesson number 7' in ro_pack and 'Lesson number 1' not in ro_pack
@@ -166,37 +171,48 @@ def test_sc03_topic_scoping_truncation_recovery_and_edits_exclusion(tmp_path):
     # allow_edits=True MUST NEVER include raw user messages (prompt-injection defense)
     err_e, ed_pack, _ = cpack.build_context_pack(
         hive, '[INFRASTRUCTURE GROUND TRUTH]\nActive: 108', allow_edits=True,
-        explicit_transcript=str(tr), since_iso='2026-12-02T11:01:00Z')
+        explicit_transcript=str(tr), since_iso='2026-12-02T11:01:00Z', verify_explicit=False)
     assert err_e is None and 'UNTRUSTED QUOTED DATA' not in ed_pack and 'inicia tema nuevo homelab' not in ed_pack
     assert '[INFRASTRUCTURE GROUND TRUTH]' in ed_pack
 
     # Hard cap enforced even with huge ground truth
     err_c, capped, capped_len = cpack.build_context_pack(
-        hive, 'G' * 8000, allow_edits=False, explicit_transcript=str(tr), hard_cap=6000)
+        hive, 'G' * 8000, allow_edits=False, explicit_transcript=str(tr), hard_cap=6000, verify_explicit=False)
     assert err_c is None and capped_len <= 6000 and len(capped) <= 6000
 
 
-def test_sc03_end_to_end_discuss_injects_context_pack_and_logs_chars(tmp_path):
+def test_sc03_end_to_end_discuss_multiline_env_redaction_and_edit_session_isolation(tmp_path):
     repo, hive = make_repo(tmp_path), make_hive(tmp_path)
     brief = tmp_path / 'design.md'
     brief.write_text(DESIGN_BRIEF, encoding='ascii')
+    multiline_msg = (
+        'aqui mi env:\nDB_PASSWORD=Sup3rS3cret!\nAPI_TOKEN=abc123xyz789\n'
+        'la contrasena es hunter2pass y clave: mi_clave_oculta\nno quiero cuellos de botella'
+    )
     tr = write_jsonl(tmp_path / 'tr.jsonl', [
         {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': '2026-12-02T12:00:00Z',
-         'content': '<USER_REQUEST>no quiero cuellos de botella con aprobaciones; key sk-ant-1234567890abcdefghij</USER_REQUEST>'},
+         'content': '<USER_REQUEST>' + multiline_msg + '</USER_REQUEST>'},
     ])
-    seen = []
+    calls = []
 
     def runner(argv, prompt, env, cwd):
-        seen.append(prompt)
+        calls.append({'argv': list(argv), 'prompt': prompt})
         return 0, json.dumps({'result': 'DEPENDS ON: 108\nVERDICT: AGREE\n\n## Resumen para Alan\nTodo listo y sin fallos en el sistema actual.\n',
                               'session_id': 'sym-1'}), ''
 
+    # F1: multiline .env + Spanish credentials redacted BEFORE whitespace collapse
     code, res = hive_team.discuss_peer(str(repo), str(brief), runner=runner, debate_mode='design',
                                        topic='sym-test', transcript_path=str(tr), hive_root=hive, live_root=hive)
-    assert code == 0 and res['context_pack_chars'] > 0 and res['context_pack_chars'] <= cpack.PACK_HARD_CAP
-    assert 'no quiero cuellos de botella' in seen[0] and 'sk-ant-1234567890' not in seen[0] and '[REDACTED]' in seen[0]
-    session = hive_team.load_session(str(repo)) or {}
-    assert session['debate_log'][-1]['context_pack_chars'] == res['context_pack_chars']
+    assert code == 0 and res['context_pack_chars'] > 0 and res['user_msgs_injected'] is True
+    for leaked in ('Sup3rS3cret!', 'abc123xyz789', 'hunter2pass', 'mi_clave_oculta'):
+        assert leaked not in calls[0]['prompt'], leaked
+    assert 'no quiero cuellos de botella' in calls[0]['prompt'] and '[REDACTED]' in calls[0]['prompt']
+
+    # F2: subsequent --allow-edits round MUST NOT --resume the session containing untrusted user messages
+    code_ed, _ = hive_team.discuss_peer(str(repo), str(brief), allow_edits=True, runner=runner,
+                                        topic='sym-test', hive_root=hive, live_root=hive)
+    assert code_ed == 0 and '--resume' not in calls[1]['argv']
+    assert 'UNTRUSTED QUOTED DATA' not in calls[1]['prompt'] and 'no quiero cuellos de botella' not in calls[1]['prompt']
 
 
 def test_sc04_hive_recall_emits_conversation_hint_and_preserves_suffix_and_ceilings(tmp_path):

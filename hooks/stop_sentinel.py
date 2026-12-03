@@ -357,20 +357,20 @@ def verbatim_reason(turn, workspaces):
     if path is None or matched_folder is None:
         return None
     gate_reason, skip_verbatim = stop_debate_check(matched_folder, turn["response"]) if stop_debate_check else (None, False)
-    if gate_reason or skip_verbatim:
+    if skip_verbatim:
         return gate_reason
-    resumen = extract_resumen(read_text(path) or "")
-    if resumen is None or len("".join(resumen.split())) < RESUMEN_MIN_CHARS:
-        return None
-    if normalize(resumen) in normalize(turn["response"]):
-        if plain_spanish_findings is not None:
-            jargon = plain_spanish_findings(resumen)
-            if jargon:
-                warn("PLAIN_REPORT_JARGON in Resumen para Alan: " + "; ".join(jargon[:4]))
-        return None
-    return ("STOP SENTINEL [VERBATIM PEER VOICE]: hive_team.py discuss ran in this turn, but the final response omits "
-            "Claude's 'Resumen para Alan' from " + path + ". Do not end the turn: present that section verbatim, "
-            "without editing or filtering it.")
+    resumen, ver_reason = extract_resumen(read_text(path) or ""), None
+    if resumen is not None and len("".join(resumen.split())) >= RESUMEN_MIN_CHARS:
+        if normalize(resumen) in normalize(turn["response"]):
+            if plain_spanish_findings is not None:
+                jargon = plain_spanish_findings(resumen)
+                if jargon:
+                    warn("PLAIN_REPORT_JARGON in Resumen para Alan: " + "; ".join(jargon[:4]))
+        else:
+            ver_reason = ("STOP SENTINEL [VERBATIM PEER VOICE]: hive_team.py discuss ran in this turn, but the final response omits "
+                          "Claude's 'Resumen para Alan' from " + path + ". Do not end the turn: present that section verbatim, "
+                          "without editing or filtering it.")
+    return " ".join(part for part in (gate_reason, ver_reason) if part) or None
 
 
 def fold_accents(text):

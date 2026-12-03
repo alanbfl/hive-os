@@ -270,7 +270,7 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
             brief, debate_mode, topic, new_session, state, hroot, now_iso, allow_edits, brief_path,
             conversation_id, transcript_path, runner is None)
         if g_err:
-            attempt_verdict = 'BRIEF_INVALID'
+            attempt_verdict = g_err.split(':', 1)[0].strip()[:40] or 'BRIEF_INVALID'
             raise TeamError(g_err)
         diff_stat = git(root, 'diff', '--stat')[1] if branch else ''
         import lessons_manager

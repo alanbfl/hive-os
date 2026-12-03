@@ -73,13 +73,13 @@ def make_repo(tmp_path: Path) -> Path:
     subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True, capture_output=True)
     subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-m', 'init'], check=True, capture_output=True)
     hive_team.create_team_branch(str(repo), 'debate')
-    hive_team.start_session(str(repo), 'collaborative')
+    hive_team.start_session(str(repo), 'collaborative', max_rounds=12)
     return repo
 
 
 def make_hive(tmp_path: Path, yaml_text: str = INFRA_YAML) -> Path:
     hive = tmp_path / 'hive'
-    hive.mkdir(exist_ok=True)
+    hive.mkdir(parents=True, exist_ok=True)
     (hive / 'INFRASTRUCTURE.yml').write_text(yaml_text, encoding='ascii', newline='\n')
     return hive
 
@@ -221,6 +221,25 @@ def test_sc03_two_layer_stale_fact_detection_and_jargon_recording(tmp_path):
     assert code == 0 and res['verdict'] == 'AGREE' and 'stale_mentions' not in res
     assert res['jargon_findings']
 
+    # F3: parenthetical retired note and IP address do NOT false-positive; active reuse of ID 107 wins over retired
+    for safe_dep in ('none (107 is retired)', '105 via 192.168.1.107'):
+        r = FakeRunner(reply_body(verdict='AGREE', depends=safe_dep, body='Clean.'))
+        c, out = hive_team.discuss_peer(str(repo), str(brief), runner=r, hive_root=hive, live_root=hive)
+        assert c == 0 and out['verdict'] == 'AGREE', safe_dep
+    reused = make_hive(tmp_path / 'reuse', 'lxcs:\n  - id: 107\n    name: NewApp\n    status: active\n'
+                       'retired:\n  - id: 107\n    name: crypto\n    status: retired\n')
+    c_re, out_re = hive_team.discuss_peer(str(repo), str(brief), runner=FakeRunner(reply_body(depends='107')),
+                                          hive_root=reused, live_root=reused)
+    assert c_re == 0 and out_re['verdict'] == 'AGREE'
+
+    # F4: name-only retired dependency hard-fails; missing DEPENDS ON line is flagged in log
+    c_nm, out_nm = hive_team.discuss_peer(str(repo), str(brief), runner=FakeRunner(reply_body(depends='crypto')),
+                                          hive_root=hive, live_root=hive)
+    assert (c_nm, out_nm['verdict'], out_nm['stale_ids']) == (1, 'STALE_FACT_DETECTED', ['107'])
+    no_dep = FakeRunner('## Analysis\nOk.\nVERDICT: AGREE\n\n## Resumen para Alan\n' + CLEAN_RESUMEN + '\n')
+    c_ms, out_ms = hive_team.discuss_peer(str(repo), str(brief), runner=no_dep, hive_root=hive, live_root=hive)
+    assert c_ms == 0 and out_ms.get('depends_on_missing') is True
+
 
 def test_sc04_stop_sentinel_stale_hold_skips_verbatim_and_respects_execution_num(tmp_path):
     repo, hive = make_repo(tmp_path), make_hive(tmp_path)
@@ -244,6 +263,7 @@ def test_sc04_stop_sentinel_stale_hold_skips_verbatim_and_respects_execution_num
     ('REVISE', 'Adoptado.\n\n' + CLEAN_RESUMEN + '\n<!-- HIVE_CLOSURE: ADOPTED -->', 'allow'),
     ('CHALLENGE', 'Adoptado.\n\n' + CLEAN_RESUMEN + '\n<!-- HIVE_CLOSURE: ADOPTED -->', 'continue'),
     ('CHALLENGE', 'Opcion A: una sola.\n\n' + CLEAN_RESUMEN + '\n<!-- HIVE_CLOSURE: TIE_BREAKER -->', 'continue'),
+    ('CHALLENGE', 'Sin opciones.\n\n## Resumen para Alan\n1. Uno.\n2. Dos.\n3. Tres.\n' + CLEAN_RESUMEN + '\n<!-- HIVE_CLOSURE: TIE_BREAKER -->', 'continue'),
     ('CHALLENGE', 'Opcion A: rapida.\nOpcion B: conservadora.\n\n' + CLEAN_RESUMEN + '\n<!-- HIVE_CLOSURE: TIE_BREAKER -->', 'allow'),
     ('CHALLENGE', 'Crudo.\n\n' + CLEAN_RESUMEN + '\n<!-- HIVE_CLOSURE: ALAN_ASKED_RAW -->', 'allow'),
 ))
@@ -256,6 +276,18 @@ def test_sc04_stop_sentinel_design_closure_matrix(tmp_path, peer_verdict, final_
     cmd = f'python C:\\The_Hive\\scripts\\hive_team.py discuss --mode design --topic closure-test {repo} --brief {brief}'
     tr = write_transcript(tmp_path, repo, final_text, cmd)
     assert stop_sentinel.decide(stop_payload(tr, repo))['decision'] == expected
+
+
+def test_sc04_stop_sentinel_joins_closure_and_verbatim_reasons_when_both_missing(tmp_path):
+    repo, hive = make_repo(tmp_path), make_hive(tmp_path)
+    brief = tmp_path / 'd.md'
+    brief.write_text(VALID_DESIGN_BRIEF, encoding='ascii')
+    hive_team.discuss_peer(str(repo), str(brief), runner=FakeRunner(reply_body(verdict='AGREE', depends='108')),
+                           debate_mode='design', topic='both-missing', hive_root=hive, live_root=hive)
+    cmd = f'python C:\\The_Hive\\scripts\\hive_team.py discuss --mode design --topic both-missing {repo} --brief {brief}'
+    tr = write_transcript(tmp_path, repo, 'Respuesta sin cierre y sin resumen.', cmd)
+    dec = stop_sentinel.decide(stop_payload(tr, repo))
+    assert dec['decision'] == 'continue' and 'DEBATE CLOSURE' in dec['reason'] and 'VERBATIM PEER VOICE' in dec['reason']
 
 
 def test_sc04_security_membership_line_ceilings_ascii_lf():
