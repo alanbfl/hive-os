@@ -13,6 +13,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Sequence, Tuple
 
@@ -144,6 +145,28 @@ def clone_repo(
     return clone_repo_with_tree(dest, files, branch, extra_branches, exclude_scratchpad, commits, cache_root)[0]
 
 
+def _marker_path(folder: Path, key: str) -> Path:
+    return folder / ('tpl_' + key + '.ready')
+
+
+def _valid_tree_sha(text: str, expect_tree: bool) -> bool:
+    if not expect_tree:
+        return text == ''
+    return len(text) == 40 and all(ch in '0123456789abcdef' for ch in text.lower())
+
+
+def _write_marker_atomic(marker: Path, tree_sha: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(dir=str(marker.parent), prefix='.ready-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='ascii', newline='\n') as handle:
+            handle.write(tree_sha + '\n')
+        os.replace(tmp_name, marker)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
 def _ensure_template(
     folder: Path,
     key: str,
@@ -155,16 +178,19 @@ def _ensure_template(
 ) -> Tuple[Path, str]:
     '''Builds or reuses a verified template repo under folder; rebuilds any incomplete template cleanly.'''
     tpl = folder / ('tpl_' + key)
-    marker = folder / ('tpl_' + key + '.ready')
+    marker = _marker_path(folder, key)
+    expect_tree = bool(base_files)
     if marker.is_file() and (tpl / '.git').is_dir():
-        return tpl, marker.read_text(encoding='ascii').strip()
+        cached_sha = marker.read_text(encoding='ascii', errors='replace').strip()
+        if _valid_tree_sha(cached_sha, expect_tree):
+            return tpl, cached_sha
     if tpl.exists():
         _make_writable(tpl)
         shutil.rmtree(tpl)
     if marker.exists():
         marker.unlink()
     tree_sha = _init_template(tpl, base_files, branch, extra_branches, exclude_scratchpad, commits)
-    marker.write_text(tree_sha + '\n', encoding='ascii', newline='\n')
+    _write_marker_atomic(marker, tree_sha)
     return tpl, tree_sha
 
 
@@ -186,11 +212,17 @@ def clone_repo_with_tree(
         tpl, tree_sha = _ensure_template(folder, key, base_files, branch, extra_branches, exclude_scratchpad, commits)
         return clone_from_template(tpl, dest), tree_sha
     cached = _TEMPLATES.get(key)
-    if cached is None or not (cached[0] / '.git').is_dir() or not (cached[0].parent / ('tpl_' + key + '.ready')).is_file():
-        folder = _resolve_cache_root(dest)
-        cached = _ensure_template(folder, key, base_files, branch, extra_branches, exclude_scratchpad, commits)
-        _TEMPLATES[key] = cached
-    return clone_from_template(cached[0], dest), cached[1]
+    if (
+        cached is not None
+        and (cached[0] / '.git').is_dir()
+        and _marker_path(cached[0].parent, key).is_file()
+        and _valid_tree_sha(cached[1], bool(base_files))
+    ):
+        return clone_from_template(cached[0], dest), cached[1]
+    folder = _resolve_cache_root(dest)
+    tpl, tree_sha = _ensure_template(folder, key, base_files, branch, extra_branches, exclude_scratchpad, commits)
+    _TEMPLATES[key] = (tpl, tree_sha)
+    return clone_from_template(tpl, dest), tree_sha
 
 
 def clone_empty_repo(dest: Path, cache_root: Optional[Path] = None) -> Path:
@@ -199,11 +231,11 @@ def clone_empty_repo(dest: Path, cache_root: Optional[Path] = None) -> Path:
 
 
 def repo_fingerprint(repo: Path) -> Tuple[str, str, str, str, str]:
-    '''Logical repo state (HEAD, refs, status, local config, worktrees) for read-only module fixture teardown.'''
+    '''Logical repo state (HEAD, refs, status+ignored, local config, worktrees) for RO module fixture teardown.'''
     return (
         git(repo, 'rev-parse', 'HEAD'),
         git(repo, 'for-each-ref'),
-        git(repo, 'status', '--porcelain'),
+        git(repo, 'status', '--porcelain', '--ignored'),
         git(repo, 'config', '--local', '--list'),
         git(repo, 'worktree', 'list', '--porcelain'),
     )

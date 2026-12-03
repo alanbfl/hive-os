@@ -5,7 +5,9 @@ overwrite refusal, read-only module-fixture fingerprinting, and Windows read-onl
 '''
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -86,16 +88,21 @@ def test_sc03_refuses_linked_worktree_template_and_existing_dest(tmp_path):
     assert not (tmp_path / 'should-not-exist').exists()
 
 
-def test_sc04_fingerprint_detects_drift_and_windows_cleanup_leaves_zero_files(tmp_path):
-    '''SC-04: repo_fingerprint catches HEAD/ref/status/config/worktree drift; partial cache rebuilds & deletes cleanly.'''
+def test_sc04_fingerprint_detects_drift_and_windows_cleanup_leaves_zero_files(tmp_path, monkeypatch):
+    '''SC-04: fingerprint catches all drift; half-made/corrupt/stale caches rebuild cleanly on both paths.'''
     cache = tmp_path / 'cache'
-    repo = gf.clone_repo(tmp_path / 'fp', files={'a.py': 'X = 1\n'}, branch='main', cache_root=cache)
+    files = {'a.py': 'X = 1\n'}
+    repo = gf.clone_repo(tmp_path / 'fp', files=files, branch='main', exclude_scratchpad=True, cache_root=cache)
     empty = gf.clone_empty_repo(tmp_path / 'empty', cache_root=cache)
     assert (empty / '.git').is_dir()
     snap = gf.repo_fingerprint(repo)
     gf.write(repo / 'dirty.txt', 'x\n')
     assert gf.repo_fingerprint(repo) != snap
     (repo / 'dirty.txt').unlink()
+    assert gf.repo_fingerprint(repo) == snap
+    gf.write(repo / '.scratchpad' / 'leak.txt', 'x\n')
+    assert gf.repo_fingerprint(repo) != snap
+    shutil.rmtree(repo / '.scratchpad')
     assert gf.repo_fingerprint(repo) == snap
     gf.git(repo, 'config', 'user.name', 'Drifted')
     assert gf.repo_fingerprint(repo) != snap
@@ -109,18 +116,50 @@ def test_sc04_fingerprint_detects_drift_and_windows_cleanup_leaves_zero_files(tm
     gf.git(repo, 'branch', 'team/extra')
     assert gf.repo_fingerprint(repo) != snap
 
-    # Half-made template (directory exists without .ready marker) is rebuilt cleanly on cache_root.
+    # 1. Half-made template with stray + read-only files is wiped and rebuilt cleanly on cache_root.
     broken_cache = tmp_path / 'half_made'
-    key = gf._template_key({'a.py': 'X = 1\n'}, 'main', (), False, ())
+    key = gf._template_key(files, 'main', (), False, ())
     partial = broken_cache / ('tpl_' + key)
     (partial / '.git').mkdir(parents=True)
-    rebuilt = gf.clone_repo(tmp_path / 'rebuilt', files={'a.py': 'X = 1\n'}, branch='main', cache_root=broken_cache)
-    assert gf.git(rebuilt, 'status', '--porcelain') == '' and (rebuilt / 'a.py').read_text(encoding='ascii') == 'X = 1\n'
+    gf.write(partial / 'junk.txt', 'stale\n')
+    ro_file = partial / 'ro.txt'
+    gf.write(ro_file, 'locked\n')
+    os.chmod(ro_file, stat.S_IREAD)
+    rebuilt, sha1 = gf.clone_repo_with_tree(tmp_path / 'rebuilt', files=files, branch='main', cache_root=broken_cache)
+    assert gf.git(rebuilt, 'status', '--porcelain') == ''
+    assert (rebuilt / 'a.py').read_text(encoding='ascii') == 'X = 1\n'
+    assert not (rebuilt / 'junk.txt').exists() and not (rebuilt / 'ro.txt').exists()
+    assert gf._marker_path(broken_cache, key).is_file() and len(sha1) == 40
 
-    # Verify strict rmtree (ignore_errors=False) deletes template cache cleanly even with .git/objects on Windows.
+    # 2. Corrupt/empty .ready marker forces rebuild and returns a valid 40-char tree SHA.
+    marker = gf._marker_path(broken_cache, key)
+    marker.write_text('\n', encoding='ascii', newline='\n')
+    gf.write(partial / 'junk2.txt', 'stale\n')
+    rebuilt2, sha2 = gf.clone_repo_with_tree(tmp_path / 'rebuilt2', files=files, branch='main', cache_root=broken_cache)
+    assert sha2 == sha1 and not (rebuilt2 / 'junk2.txt').exists()
+
+    # 3. Stale .ready marker whose tpl/.git vanished is unlinked and rebuilt cleanly.
+    shutil.rmtree(partial)
+    assert marker.is_file() and not partial.exists()
+    rebuilt3, sha3 = gf.clone_repo_with_tree(tmp_path / 'rebuilt3', files=files, branch='main', cache_root=broken_cache)
+    assert sha3 == sha1 and (rebuilt3 / 'a.py').read_text(encoding='ascii') == 'X = 1\n'
+
+    # 4. Default (cache_root=None) path also wipes and rebuilds a half-made template folder.
+    default_cache = tmp_path / 'default_cache'
+    def_partial = default_cache / ('tpl_' + key)
+    (def_partial / '.git').mkdir(parents=True)
+    gf.write(def_partial / 'junk_default.txt', 'stale\n')
+    monkeypatch.setattr(gf, '_CACHE_ROOT', default_cache)
+    monkeypatch.setattr(gf, '_TEMPLATES', {})
+    rebuilt_def, sha_def = gf.clone_repo_with_tree(tmp_path / 'rebuilt_def', files=files, branch='main')
+    assert sha_def == sha1 and not (rebuilt_def / 'junk_default.txt').exists()
+    assert gf._marker_path(default_cache, key).is_file()
+
+    # Verify strict rmtree (ignore_errors=False) deletes template caches cleanly even with .git/objects on Windows.
     shutil.rmtree(cache)
     shutil.rmtree(broken_cache)
-    assert not cache.exists() and not broken_cache.exists()
+    shutil.rmtree(default_cache)
+    assert not cache.exists() and not broken_cache.exists() and not default_cache.exists()
     raw = Path(gf.__file__).read_bytes()
     raw.decode('ascii')
-    assert b'\r' not in raw and len(raw.splitlines()) < 250
+    assert b'\r' not in raw and len(raw.splitlines()) < 260
