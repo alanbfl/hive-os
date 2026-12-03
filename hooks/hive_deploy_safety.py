@@ -1,15 +1,16 @@
 '''Deploy safety brick for The Hive Peer Team: registry-driven homelab hosts/guests from INFRASTRUCTURE.yml,
-5-class irreversible remote-action stop list (Classes A-E), AUTO_SNAPSHOT ledger tracking (.scratchpad/deploy_ledger.jsonl),
-and non-freezing autonomous PARKED_FOR_ALAN conversion. Stdlib only.
+5-class irreversible remote-action stop list (Classes A-E), live AUTO_SNAPSHOT verification via read-only
+pct/qm listsnapshot, and non-freezing autonomous PARKED_FOR_ALAN conversion. Stdlib only.
 '''
 from __future__ import annotations
 
-import datetime as dt
 import json
 import os
 import re
+import shlex
+import subprocess
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from hive_common import deny
 
@@ -18,13 +19,16 @@ DEPLOY_LEDGER_REL = os.path.join('.scratchpad', DEPLOY_LEDGER_NAME)
 NO_FREEZE_ENV = 'HIVE_AUTONOMOUS_NO_FREEZE'
 PARKED_HEAD = 'PARKED_FOR_ALAN: '
 PARKED_TAIL = ' Record it in TASKS.md, do not retry, continue with the next task.'
+SNAPSHOT_PROBE_TIMEOUT = 8
 TOP_KEY_RE = re.compile(r'^([A-Za-z0-9_]+):\s*$')
 ITEM_START_RE = re.compile(r'^(\s+)-\s+([A-Za-z0-9_]+):\s*(.*)$')
 ITEM_FIELD_RE = re.compile(r'^(\s+)([A-Za-z0-9_]+):\s*(.*)$')
-IPV4_RE = re.compile(r'\b\d{1,3}(?:\.\d{1,3}){3}\b')
-SNAPSHOT_NAME_RE = re.compile(r'\b(?:qm|pct)\s+snapshot\s+\d+\s+([A-Za-z0-9_.-]+)', re.IGNORECASE)
+IPV4_RE = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}$')
+SNAP_TARGET_RE = re.compile(r'\b(qm|pct)\s+snapshot\s+(\d+)\s+([A-Za-z0-9_.-]+)', re.IGNORECASE)
 DELSNAPSHOT_RE = re.compile(r'\b(?:qm|pct)\s+delsnapshot\s+(\d+)\s+([A-Za-z0-9_.-]+)', re.IGNORECASE)
 ROLLBACK_RE = re.compile(r'\b(?:qm|pct)\s+rollback\s+(\d+)\b', re.IGNORECASE)
+SSH_VAL_FLAGS = frozenset(('-F', '-p', '-l', '-i', '-o', '-c', '-J', '-W', '-b', '-e', '-m', '-S', '-D', '-L', '-R',
+                           '-E', '-I', '-O', '-Q', '-B', '-w'))
 
 CLASS_C_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('mkfs', re.compile(r'\bmkfs(?:\.\w+)?\b', re.I)),
@@ -38,7 +42,8 @@ CLASS_C_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('lvm-remove', re.compile(r'\b(?:lv|vg|pv)remove\b', re.I)),
     ('pvesm-remove', re.compile(r'\bpvesm\s+remove\b', re.I)),
     ('rm-critical-root', re.compile(
-        r'\brm\s+-[A-Za-z]*[rf][A-Za-z]*\s+(?:/(?:\s|$|["\'])|/etc(?:\b|/)|/etc/pve\b|/var/lib/(?:vz|docker)\b)', re.I)),
+        r'\brm\s+(?:--?[A-Za-z0-9-]+\s+)*-[A-Za-z]*[rf][A-Za-z]*(?:\s+--?[A-Za-z0-9-]+)*\s+'
+        r'(?:/\*?(?=\s|$|["\'])|/etc(?:\b|/)|/etc/pve\b|/var/lib/(?:vz|docker)\b)', re.I)),
 )
 CLASS_D_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('sql-drop', re.compile(r'\bdrop\s+(?:database|schema|table)\b', re.I)),
@@ -47,20 +52,25 @@ CLASS_D_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('redis-flushall', re.compile(r'\bflushall\b', re.I)),
     ('docker-volume-rm', re.compile(r'\bdocker\s+volume\s+(?:rm|prune)\b', re.I)),
     ('docker-prune-volumes', re.compile(r'\bdocker\s+system\s+prune\b[^\n]*--volumes\b', re.I)),
-    ('docker-compose-down-v', re.compile(r'\bdocker\s+compose\b[^\n]*\bdown\b[^\n]*(?:\s-[A-Za-z]*v\b|\s--volumes\b)', re.I)),
+    ('docker-compose-down-v', re.compile(
+        r'\bdocker[\s-]+compose\b[^\n]*\bdown\b[^\n]*(?:\s-[A-Za-z]*v\b|\s--volumes\b)', re.I)),
 )
 CLASS_E_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ('net-ssh-config-write', re.compile(
-        r'(?:>|>>|\b(?:tee|sed\s+-i|mv|cp|rm|truncate)\b)[^\n]*(?:/etc/network/interfaces|authorized_keys|sshd_config)', re.I)),
+        r'(?:>|>>|\b(?:tee|sed\s+-i|mv|cp|rm|truncate)\b)[^\n]*'
+        r'(?:/etc/network/interfaces|authorized_keys|sshd_config|/etc/pve/(?:lxc|qemu-server)/\d+\.conf)', re.I)),
     ('ifdown-ifreload', re.compile(r'\b(?:ifdown|ifreload)\b', re.I)),
-    ('ip-link-down', re.compile(r'\bip\s+link\s+set\s+\S+\s+down\b', re.I)),
-    ('firewall-flush', re.compile(r'\biptables\s+-F\b|\bnft\s+flush\b', re.I)),
+    ('ip-link-down', re.compile(r'\bip\s+link\s+set\s+(?:dev\s+)?\S+\s+down\b', re.I)),
+    ('firewall-lockout', re.compile(
+        r'\bip6?tables\s+(?:-F\b|-P\s+(?:INPUT|OUTPUT|FORWARD)\s+(?:DROP|REJECT)\b)|\bnft\s+flush\b', re.I)),
     ('core-service-stop', re.compile(
         r'\bsystemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd|pveproxy|pve-cluster|corosync|networking)\b', re.I)),
-    ('host-shutdown', re.compile(r'\b(?:poweroff|halt)\b|\bshutdown\s+-h\b', re.I)),
-    ('qm-host-escape', re.compile(r'\bqm\s+(?:set|create)\b[^\n]*--(?:hostpci\d*|hookscript|args)\b', re.I)),
-    ('pct-host-mount', re.compile(r'\bpct\s+(?:set|create)\b[^\n]*--mp\d+\s+/(?:etc|\s|,|$)', re.I)),
+    ('host-shutdown', re.compile(r'\b(?:poweroff|halt)\b|\bshutdown\s+(?:-[A-Za-z]*[hP]\b|now\b|\+0\b)', re.I)),
+    ('qm-host-escape', re.compile(r'\bqm\s+(?:set|create)\b[^\n]*--?(?:hostpci\d*|hookscript|args)\b', re.I)),
+    ('pct-host-mount', re.compile(r'\bpct\s+(?:set|create)\b[^\n]*--?mp\d+\s+/(?:etc|\s|,|$)', re.I)),
 )
+
+SnapshotProbe = Callable[[str, str, str, Optional[str]], Tuple[bool, str]]
 
 
 def _scalar(raw: str) -> str:
@@ -127,11 +137,13 @@ def load_infra_registry(hive_root: Optional[Path] = None) -> Dict[str, Any]:
     }
 
 
-def _candidate_views(raw_cmdline: str) -> Tuple[str, str]:
-    '''Returns (original, unquoted) views so quoted remote payloads like ssh root@pve "rm -rf /" match cleanly.'''
+def _candidate_views(raw_cmdline: str) -> Tuple[str, str, str]:
+    '''Returns (original, space-unquoted, quote-deleted) views so both quoted remote args and po""weroff match.'''
     text = str(raw_cmdline or '').replace('\r\n', '\n').replace('\r', '\n').strip()
-    unquoted = re.sub(r'\\(["\'])', r'\1', text).replace('"', ' ').replace("'", ' ')
-    return text, ' '.join(unquoted.split())
+    unesc = re.sub(r'\\(["\'])', r'\1', text)
+    space_unquoted = ' '.join(unesc.replace('"', ' ').replace("'", ' ').split())
+    fused_unquoted = ' '.join(unesc.replace('"', '').replace("'", '').split())
+    return text, space_unquoted, fused_unquoted
 
 
 def _id_pattern(registry: Dict[str, Any]) -> str:
@@ -143,12 +155,37 @@ def _id_pattern(registry: Dict[str, Any]) -> str:
     return '(?:' + '|'.join(re.escape(i) for i in sorted(ids)) + ')'
 
 
-def _targets_edge_or_host(views: Tuple[str, str], registry: Dict[str, Any]) -> bool:
+def _extract_ssh_target(raw_cmdline: str) -> Optional[str]:
+    '''Returns the destination host/IP of a leading ssh invocation, else None.'''
+    try:
+        tokens = shlex.split(raw_cmdline, posix=True)
+    except ValueError:
+        return None
+    if not tokens or os.path.basename(tokens[0]).lower().removesuffix('.exe') != 'ssh':
+        return None
+    i, n = 1, len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok == '--':
+            return tokens[i + 1].rsplit('@', 1)[-1].lower() if i + 1 < n else None
+        if tok.startswith('-'):
+            i += 2 if tok in SSH_VAL_FLAGS else 1
+            continue
+        return tok.rsplit('@', 1)[-1].lower()
+    return None
+
+
+def _targets_edge_or_host(raw_cmdline: str, views: Tuple[str, str, str], registry: Dict[str, Any]) -> bool:
+    '''True unless registry is available and an explicit SSH destination is a known non-edge active IP.'''
     if not registry.get('available'):
         return True
-    ips = {m.group(0).lower() for view in views for m in IPV4_RE.finditer(view)}
-    if ips:
-        return bool(ips & set(registry.get('edge_ips') or ()))
+    ssh_host = _extract_ssh_target(raw_cmdline)
+    if ssh_host is not None:
+        if not IPV4_RE.match(ssh_host):
+            return True  # Hostname alias (e.g. ssh pve ...) fails closed into Class E!
+        if ssh_host in (registry.get('edge_ips') or ()):
+            return True
+        return ssh_host not in (registry.get('active_ips') or ())
     return bool(re.search(r'\b(?:qm|pct|pvesh|pvesm|pveproxy|pve-cluster|corosync)\b', views[1], re.I))
 
 
@@ -161,8 +198,9 @@ def irreversible_remote_reason(raw_cmdline: str, rb_fields: Optional[Dict[str, s
     fields = rb_fields or {}
     pre_snap = fields.get('PRE_SNAPSHOT', '').strip()
     rollback_cmd = fields.get('ROLLBACK_CMD', '').strip()
-    snap_match = SNAPSHOT_NAME_RE.search(_candidate_views(pre_snap)[1]) if pre_snap else None
-    own_snap = snap_match.group(1).lower() if snap_match else ''
+    snap_match = SNAP_TARGET_RE.search(_candidate_views(pre_snap)[1]) if pre_snap else None
+    own_gid = snap_match.group(2) if snap_match else ''
+    own_snap = snap_match.group(3).lower() if snap_match else ''
 
     # Class A: Deleting an active registry guest
     class_a = (
@@ -175,13 +213,14 @@ def irreversible_remote_reason(raw_cmdline: str, rb_fields: Optional[Dict[str, s
             if pat.search(view):
                 return 'Class A (deleting active registry guest)'
 
-    # Class B: Destroying the safety net
+    # Class B: Destroying the safety net (guest ID AND snapshot name must both match plan's PRE_SNAPSHOT to exempt)
     active_ids = registry.get('active_guest_ids') or frozenset()
     avail = bool(registry.get('available'))
     for view in views:
         for match in DELSNAPSHOT_RE.finditer(view):
             gid, sname = match.group(1), match.group(2).lower()
-            if (not avail or gid in active_ids) and (not own_snap or sname != own_snap):
+            is_own = bool(own_gid and own_snap and gid == own_gid and sname == own_snap)
+            if (not avail or gid in active_ids) and not is_own:
                 return 'Class B (deleting snapshot on active guest %s)' % gid
         for match in ROLLBACK_RE.finditer(view):
             gid = match.group(1)
@@ -202,8 +241,8 @@ def irreversible_remote_reason(raw_cmdline: str, rb_fields: Optional[Dict[str, s
             if pat.search(view):
                 return 'Class D (destroying data: %s)' % label
 
-    # Class E: Lockout on Proxmox host or Edge/VPN node
-    if _targets_edge_or_host(views, registry):
+    # Class E: Lockout on Proxmox host or Edge/VPN node (or unresolvable hostname alias)
+    if _targets_edge_or_host(raw_cmdline, views, registry):
         for view in views:
             for label, pat in CLASS_E_PATTERNS:
                 if pat.search(view):
@@ -225,37 +264,62 @@ def is_safety_line(normalized_cmd: str, rb_fields: Dict[str, str]) -> bool:
     )
 
 
-def record_snapshot_line(plan_ws: str, order_sha: str, line: str) -> None:
-    '''Appends a verified PRE_SNAPSHOT execution entry to <plan_ws>/.scratchpad/deploy_ledger.jsonl.'''
-    path = os.path.join(plan_ws, DEPLOY_LEDGER_REL)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    entry = {
-        'order_sha256': order_sha,
-        'line': line.strip(),
-        'at': dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z'),
-    }
-    with open(path, 'a', encoding='ascii', newline='\n') as handle:
-        handle.write(json.dumps(entry, sort_keys=True) + '\n')
-
-
-def has_snapshot_entry(plan_ws: str, order_sha: str, pre_snapshot: str) -> bool:
-    '''True iff deploy_ledger.jsonl records the exact PRE_SNAPSHOT line for order_sha.'''
-    path = os.path.join(plan_ws, DEPLOY_LEDGER_REL)
-    expected = (pre_snapshot or '').strip()
-    if not expected or not os.path.isfile(path):
-        return False
+def parse_pre_snapshot(pre_snapshot: str) -> Optional[Tuple[Optional[List[str]], str, str, str]]:
+    '''Extracts (ssh_argv_prefix_or_None, tool, guest_id, snap_name) from PRE_SNAPSHOT, else None.'''
+    views = _candidate_views(pre_snapshot)
+    match = SNAP_TARGET_RE.search(views[1])
+    if not match:
+        return None
+    tool, gid, snap = match.group(1).lower(), match.group(2), match.group(3)
     try:
-        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
-        return False
-    for raw in lines:
-        try:
-            obj = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and obj.get('order_sha256') == order_sha and obj.get('line') == expected:
-            return True
-    return False
+        tokens = shlex.split(pre_snapshot, posix=True)
+    except ValueError:
+        return None
+    if tokens and os.path.basename(tokens[0]).lower().removesuffix('.exe') == 'ssh':
+        prefix: List[str] = ['ssh', '-F', 'none', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']
+        i, n = 1, len(tokens)
+        target: Optional[str] = None
+        while i < n:
+            tok = tokens[i]
+            if tok == '--':
+                target = tokens[i + 1] if i + 1 < n else None
+                break
+            if tok.startswith('-'):
+                if tok in ('-i', '-p', '-l') and i + 1 < n:
+                    prefix.extend([tok, tokens[i + 1]])
+                    i += 2
+                else:
+                    i += 2 if tok in SSH_VAL_FLAGS else 1
+                continue
+            target = tok
+            break
+        if not target:
+            return None
+        prefix.append(target)
+        return prefix, tool, gid, snap
+    return None, tool, gid, snap
+
+
+def verify_live_snapshot(pre_snapshot: str, snapshot_probe: Optional[SnapshotProbe] = None) -> Tuple[bool, str]:
+    '''Verifies that PRE_SNAPSHOT actually exists right now via read-only pct/qm listsnapshot (zero pre-logging).'''
+    parsed = parse_pre_snapshot(pre_snapshot)
+    if parsed is None:
+        return False, 'PRE_SNAPSHOT is not a verifiable qm/pct snapshot command'
+    ssh_prefix, tool, gid, snap = parsed
+    ssh_target = ssh_prefix[-1] if ssh_prefix else None
+    if snapshot_probe is not None:
+        return snapshot_probe(tool, gid, snap, ssh_target)
+    argv = (ssh_prefix + [f'{tool} listsnapshot {gid}']) if ssh_prefix else [tool, 'listsnapshot', gid]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                              timeout=SNAPSHOT_PROBE_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f'live snapshot probe failed ({type(exc).__name__}: {exc})'
+    if proc.returncode != 0:
+        return False, f'{tool} listsnapshot {gid} exited {proc.returncode}'
+    if re.search(r'(?<!\S)' + re.escape(snap) + r'(?!\S)', proc.stdout or ''):
+        return True, f'verified live snapshot {snap} on guest {gid}'
+    return False, f'snapshot {snap} not found on guest {gid} (run PRE_SNAPSHOT first)'
 
 
 def is_no_freeze_active(workspace: Optional[str] = None) -> bool:

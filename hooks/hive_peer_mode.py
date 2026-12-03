@@ -266,35 +266,64 @@ def override_force_ask(tokens, cwd, reason):
     return team_force_ask(tokens, cwd, MERGE_SAFETY_REASON, OVERRIDE_REASON + detail)
 
 
+ALLOWED_CLEAN_MERGE_FLAGS = frozenset(('--merge', '--json', '--base', '--lesson-topic', '--lesson-text',
+                                       '--lesson-source'))
+FINISH_VALUE_FLAGS = frozenset(('--base', '--lesson-topic', '--lesson-text', '--lesson-source',
+                                '--override-disagreement'))
+
+
+def _flag_names(tokens):
+    flags, skip = [], False
+    for tok in tokens:
+        if skip:
+            skip = False
+            continue
+        if not tok.startswith('-'):
+            continue
+        name = tok.split('=', 1)[0].lower()
+        flags.append(name)
+        if '=' not in tok and name in FINISH_VALUE_FLAGS:
+            skip = True
+    return flags
+
+
 def peer_command_decision(raw_cmdline, cwd):
     """Gates hive_team.py runs: read-only commands, finish without --merge, and clean team/* finish --merge pass
     (None, verified inside hive_team_finish.py); protected OS/Tier-1 workspaces or off-team/* mutations deny;
-    --allow-test-deletion, --allow-red-line-change and --override-disagreement always stop at Alan (or park in
-    no-freeze mode); relay edits pass inside an active autonomous session and stop at Alan otherwise."""
+    unknown/abbreviated flags on finish --merge deny; --allow-test-deletion, --allow-red-line-change and
+    --override-disagreement always stop at Alan (or park in no-freeze mode); relay edits pass inside an active
+    autonomous session and stop at Alan otherwise."""
     for tokens in peer_statements(raw_cmdline):
-        merge = tokens[:1] == [FINISH_COMMAND] and MERGE_FLAG in tokens
-        if (merge or requests_autonomous(tokens) or ALLOW_EDITS_FLAG in tokens
-                or ALLOW_TEST_DELETION_FLAG in tokens or ALLOW_RED_LINE_FLAG in tokens):
+        flags = _flag_names(tokens)
+        merge = tokens[:1] == [FINISH_COMMAND] and MERGE_FLAG in flags
+        has_test_del = ALLOW_TEST_DELETION_FLAG in flags
+        has_red_line = ALLOW_RED_LINE_FLAG in flags
+        has_edits = ALLOW_EDITS_FLAG in flags
+        if merge or requests_autonomous(tokens) or has_edits or has_test_del or has_red_line:
             workspace = target_workspace(tokens, cwd)
             if is_protected_path(workspace) or (claims_scripts_worktree(workspace)
                                                 and not is_verified_scripts_worktree(workspace)):
                 return deny(PROTECTED_PEER_REASON + 'workspace ' + workspace + ' is a protected OS path.')
-        if ALLOW_TEST_DELETION_FLAG in tokens:
+        if has_test_del:
             return park_or_ask(team_force_ask(tokens, cwd, SAFETY_REASON, TEST_DELETION_REASON),
                                target_workspace(tokens, cwd))
-        if ALLOW_RED_LINE_FLAG in tokens:
+        if has_red_line:
             return park_or_ask(team_force_ask(tokens, cwd, MERGE_SAFETY_REASON, RED_LINE_REASON),
                                target_workspace(tokens, cwd))
         if merge:
             override = override_reason(tokens)
             if override is not None:
                 return park_or_ask(override_force_ask(tokens, cwd, override), target_workspace(tokens, cwd))
+            unknown = [flag for flag in flags if flag not in ALLOWED_CLEAN_MERGE_FLAGS]
+            if unknown:
+                return deny(MERGE_SAFETY_REASON + 'unrecognized or abbreviated merge flags are forbidden: '
+                            + ', '.join(unknown) + '.')
             workspace = target_workspace(tokens, cwd)
             branch = git_branch_for_path(workspace)
             if not is_team_branch(branch):
                 return deny(MERGE_SAFETY_REASON + 'workspace ' + workspace + ' is on branch ' + str(branch) + '.')
             continue
-        edits, autonomous = ALLOW_EDITS_FLAG in tokens, requests_autonomous(tokens)
+        edits, autonomous = has_edits, requests_autonomous(tokens)
         if not edits and not autonomous:
             continue
         workspace = target_workspace(tokens, cwd)

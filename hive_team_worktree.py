@@ -33,9 +33,13 @@ HIVE_SECURITY_FILES = frozenset((
 TEST_CONFIG_FILES = frozenset(('conftest.py', 'pytest.ini'))
 SECURITY_FILES = HIVE_SECURITY_FILES | TEST_CONFIG_FILES
 RED_LINE_FILES = frozenset((
-    'hive_peer_mode.py', 'hive_deploy_gate.py', 'hive_deploy_safety.py', 'hive_ssh_probe.py',
-    'hive_enforcer.py', 'hive_worktree_guard.py', 'hive_git_guard.py', 'hive_team_finish.py',
-    'hive_team_worktree.py', 'test_red_lines.py'))
+    'hive_peer_mode.py', 'hive_deploy_gate.py', 'hive_deploy_safety.py', 'hive_deploy_verbs.py',
+    'hive_shell_lex.py', 'hive_shell_text.py', 'hive_loopback_http.py', 'hive_ssh_probe.py',
+    'hive_enforcer.py', 'hive_worktree_guard.py', 'hive_git_guard.py', 'hive_common.py',
+    'hive_order_gates.py', 'hive_order_hash.py', 'hive_sterilization.py', 'hive_project.py',
+    'hive_governance.py', 'hive_recall.py', 'hive_team_finish.py', 'hive_team_worktree.py',
+    'hive_team_audit.py', 'hive_team.py', 'conftest.py', 'pytest.ini', '_git_fixtures.py',
+    'test_red_lines.py'))
 SECURITY_SUFFIXES = ('.hive/suite.json',)
 PROTECTED = ('main', 'master', 'head')
 HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')

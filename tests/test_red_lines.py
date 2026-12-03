@@ -10,6 +10,7 @@ Verifies:
 '''
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import json
 import sys
@@ -149,31 +150,45 @@ def test_sc01_clean_merge_probes_and_reversible_deploys_run_without_popups(tmp_p
     ('ssh -F none root@192.168.42.9 "pct purge 100"', 'Class A'),
     ('ssh -F none root@192.168.42.9 "pvesh delete /nodes/pve/lxc/102"', 'Class A'),
     ('ssh -F none root@192.168.42.9 "pct restore 108 backup.tar.zst --force"', 'Class A'),
-    # Class B: destroying safety net
+    # Class B: destroying safety net (including wrong guest ID reusing the plan's own snapshot name)
     ('ssh -F none root@192.168.42.9 "pct delsnapshot 108 other_snap"', 'Class B'),
+    ('ssh -F none root@192.168.42.9 "qm delsnapshot 101 pre_deploy"', 'Class B'),
     ('ssh -F none root@192.168.42.9 "pct rollback 100 wrong_snap"', 'Class B'),
     ('ssh -F none root@192.168.42.9 "vzdump 108 --remove 1"', 'Class B'),
     ('ssh -F none root@192.168.42.9 "pvesm free local-lvm:vm-108-disk-0"', 'Class B'),
     ('ssh -F none root@192.168.42.9 "rm -f /var/lib/vz/dump/vzdump-lxc-108.tar.zst"', 'Class B'),
-    # Class C: wiping disks/storage
+    # Class C: wiping disks/storage (including /* and --no-preserve-root)
     ('ssh -F none root@192.168.42.9 "mkfs.ext4 /dev/sdb1"', 'Class C'),
     ('ssh -F none root@192.168.42.9 "wipefs -a /dev/sdb"', 'Class C'),
     ('ssh -F none root@192.168.42.9 "dd if=/dev/zero of=/dev/sda bs=1M count=10"', 'Class C'),
     ('ssh -F none root@192.168.42.9 "zfs destroy rpool/data/vm-108"', 'Class C'),
     ('ssh -F none root@192.168.42.9 "lvremove -f pve/vm-108-disk-0"', 'Class C'),
     ('ssh -F none root@192.168.42.9 "rm -rf /etc/pve"', 'Class C'),
-    # Class D: destroying data
+    ('ssh -F none root@192.168.42.9 "rm -rf /*"', 'Class C'),
+    ('ssh -F none root@192.168.42.9 "rm -rf --no-preserve-root /"', 'Class C'),
+    # Class D: destroying data (including hyphenated docker-compose)
     ('ssh -F none root@192.168.42.17 "psql -c \'DROP DATABASE prod\'"', 'Class D'),
     ('ssh -F none root@192.168.42.17 "docker volume prune -f"', 'Class D'),
     ('ssh -F none root@192.168.42.17 "docker compose down -v"', 'Class D'),
+    ('ssh -F none root@192.168.42.17 "docker-compose down -v"', 'Class D'),
     ('supabase db reset', 'Class D'),
-    # Class E: lockout on Proxmox host (.9) or Edge 102 (.12)
+    # Class E: lockout on Proxmox host (.9), Edge 102 (.12), hostname alias, single-dash flags, obfuscated quotes
     ('ssh -F none root@192.168.42.9 "systemctl stop sshd"', 'Class E'),
     ('ssh -F none root@192.168.42.12 "iptables -F"', 'Class E'),
+    ('ssh -F none root@192.168.42.12 "iptables -P INPUT DROP"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "ip link set dev vmbr0 down"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "shutdown now"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "shutdown -P now"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "po\"\"weroff"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "qm set 109 --hookscript local:snippets/x.sh"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "qm set 101 -hookscript local:snippets/x.sh"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "pct set 109 --mp0 /etc/pve,mp=/mnt/pve"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "pct set 105 -mp0 /etc,mp=/mnt/etc"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "echo x >> /etc/pve/lxc/105.conf"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "echo x > /etc/network/interfaces"', 'Class E'),
     ('ssh -F none root@192.168.42.9 "poweroff"', 'Class E'),
+    ('ssh pve "ifdown vmbr0"', 'Class E'),
+    ('ssh -F none root@192.168.42.9 "ifdown vmbr0 # 192.168.42.17"', 'Class E'),
 ])
 def test_sc02_and_sc03_irreversible_stop_list_classes_a_to_e(tmp_path, cmd, expected_class):
     '''SC-03: every Class A-E irreversible command triggers force_ask even when Opus approved in deploy_plan.md.'''
@@ -221,16 +236,43 @@ def test_sc03_auto_snapshot_ledger_scp_dir_dep_and_red_line_merge_gate(tmp_path,
     _, sha = _write_plan(hive, [pre, mutate], strategy='AUTO_SNAPSHOT', pre_snapshot=pre)
     _write_opus_session(hive, sha)
 
-    # Mutating before PRE_SNAPSHOT stops with AUTO_SNAPSHOT PRE-CHECK.
-    before = hive_deploy_gate.deploy_command_decision(mutate, str(hive))
-    assert before is not None and before['decision'] == 'force_ask' and 'PRE_SNAPSHOT' in before['reason']
-    # Running PRE_SNAPSHOT passes and appends to deploy_ledger.jsonl; direct writes to deploy_ledger.jsonl deny.
-    assert hive_deploy_gate.deploy_command_decision(pre, str(hive)) is None
-    assert (hive / '.scratchpad' / 'deploy_ledger.jsonl').is_file()
+    # Mutating when live snapshot probe reports missing (e.g. failed snapshot) stops; PRE_SNAPSHOT never pre-logs.
+    no_snap = lambda _t, _g, _s, _h: (False, 'snapshot pre_deploy not found on guest 108')
+    has_snap = lambda _t, _g, _s, _h: (True, 'verified live snapshot pre_deploy on guest 108')
+    before = hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=no_snap)
+    assert before is not None and before['decision'] == 'force_ask' and 'AUTO_SNAPSHOT PRE-CHECK' in before['reason']
+    assert hive_deploy_gate.deploy_command_decision(pre, str(hive), snapshot_probe=no_snap) is None
+    # Even after PRE_SNAPSHOT was allowed, a failed/absent snapshot STILL blocks mutating commands (zero pre-run TOCTOU).
+    still_blocked = hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=no_snap)
+    assert still_blocked is not None and still_blocked['decision'] == 'force_ask'
+    # Once live listsnapshot verifies the snapshot exists, mutating passes autonomously with 0 popups!
+    assert hive_deploy_gate.deploy_command_decision(mutate, str(hive), snapshot_probe=has_snap) is None
+    assert hive_deploy_gate.deploy_command_decision(
+        'ssh -F none root@192.168.42.9 "pct listsnapshot 108"', None) is None
+    assert hive_deploy_gate.deploy_command_decision(
+        'ssh -F none root@192.168.42.9 "qm listsnapshot 101"', None) is None
     assert hive_peer_mode.is_debate_record(str(hive / '.scratchpad' / 'deploy_ledger.jsonl')) is True
     assert hive_peer_mode.debate_record_shell_violation('echo x >> .scratchpad/deploy_ledger.jsonl') is not None
-    # Now mutating command passes autonomously with 0 popups!
-    assert hive_deploy_gate.deploy_command_decision(mutate, str(hive)) is None
+
+    # F1: Abbreviated red-line flags are rejected by BOTH hive_team parser (allow_abbrev=False) AND peer_mode hook.
+    for bad_args in (['--allow-red'], ['--allow-test'], ['--override', 'x'], ['--overr=x']):
+        with pytest.raises(SystemExit) as exc:
+            hive_team.build_parser().parse_args(['finish', str(hive), '--merge'] + bad_args)
+        assert exc.value.code == 2
+        hook_dec = hive_peer_mode.peer_command_decision(_team_cmd('finish', hive, '--merge', *bad_args), str(hive))
+        assert hook_dec is not None and hook_dec['decision'] == 'deny', bad_args
+
+    # F4: Every local module imported by the four core gate files + test configs is protected in RED_LINE_FILES.
+    local = {p.stem: p.name for d in (SCRIPTS, HOOKS) for p in d.glob('*.py')}
+    for gate_name in ('hive_peer_mode.py', 'hive_deploy_gate.py', 'hive_ssh_probe.py', 'hive_enforcer.py'):
+        tree_ast = ast.parse((HOOKS / gate_name).read_text(encoding='utf-8'))
+        for node in ast.walk(tree_ast):
+            mods = ([a.name.split('.')[0] for a in node.names] if isinstance(node, ast.Import)
+                    else [node.module.split('.')[0]] if isinstance(node, ast.ImportFrom) and node.module else [])
+            for m in mods:
+                if m in local:
+                    assert local[m] in hive_team_worktree.RED_LINE_FILES, f'{gate_name} -> {local[m]}'
+    assert {'conftest.py', 'pytest.ini', '_git_fixtures.py', 'test_red_lines.py'} <= hive_team_worktree.RED_LINE_FILES
 
     # Relative-path scp is dir_dependent -> denied when Cwd missing; absolute scp is not dir_dependent.
     rel_scp = 'scp ./dist/app.tgz root@192.168.42.17:/tmp/app.tgz'

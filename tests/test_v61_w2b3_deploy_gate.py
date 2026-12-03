@@ -87,12 +87,14 @@ def test_sc01_approved_exact_line_deploy_returns_force_ask(tmp_path):
     _, order_sha = write_plan(ws, [pre, cmd], exec_cwd=str(ws), commit=sha)
     write_session(ws, order_sha, model='opus')
 
-    # Under AUTO_SNAPSHOT, mutating before PRE_SNAPSHOT stops at force_ask; running PRE_SNAPSHOT unlocks autonomous L0.
-    before = hive_deploy_gate.deploy_command_decision(cmd, str(ws))
-    assert before is not None and before['decision'] == 'force_ask' and 'PRE_SNAPSHOT' in before['reason']
-    assert hive_deploy_gate.deploy_command_decision(pre, str(ws)) is None
-    assert hive_deploy_gate.deploy_command_decision(cmd, str(ws)) is None
-    non_auto = hive_deploy_gate.deploy_command_decision(cmd, str(ws), allow_autonomous=False)
+    # Under AUTO_SNAPSHOT, missing live snapshot stops at force_ask; verified live snapshot unlocks autonomous L0.
+    missing_probe = lambda _t, _g, _s, _h: (False, 'snapshot pre not found on guest 107')
+    present_probe = lambda _t, _g, _s, _h: (True, 'verified live snapshot pre on guest 107')
+    before = hive_deploy_gate.deploy_command_decision(cmd, str(ws), snapshot_probe=missing_probe)
+    assert before is not None and before['decision'] == 'force_ask' and 'AUTO_SNAPSHOT PRE-CHECK' in before['reason']
+    assert hive_deploy_gate.deploy_command_decision(pre, str(ws), snapshot_probe=missing_probe) is None
+    assert hive_deploy_gate.deploy_command_decision(cmd, str(ws), snapshot_probe=present_probe) is None
+    non_auto = hive_deploy_gate.deploy_command_decision(cmd, str(ws), allow_autonomous=False, snapshot_probe=present_probe)
     assert non_auto is not None and non_auto['decision'] == 'force_ask'
     assert order_sha[:12] in non_auto['reason'] and 'AUTO_SNAPSHOT' in non_auto['reason']
 

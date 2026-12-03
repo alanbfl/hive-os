@@ -29,8 +29,8 @@ KEY_PATH_RE = re.compile(r'^[A-Za-z0-9._:\\/~-]+$')
 REMOTE_CHARSET_RE = re.compile(r'^[A-Za-z0-9 ._:/=@,+-]+$')
 
 SAFE_PROBE_REGEXES = tuple(re.compile(pattern) for pattern in (
-    r'^pct (?:list|(?:status|config) \d{1,6})$',
-    r'^qm (?:list|(?:status|config) \d{1,6})$',
+    r'^pct (?:list|(?:status|config|listsnapshot) \d{1,6})$',
+    r'^qm (?:list|(?:status|config|listsnapshot) \d{1,6})$',
     r'^systemctl (?:status|is-active|is-enabled) [A-Za-z0-9_.@-]+(?: --no-pager)?$',
     r'^systemctl list-units(?: --type=service)?(?: --state=(?:running|failed|active))?(?: --no-pager)?$',
     r'^journalctl(?: (?:-[un] [A-Za-z0-9_.@-]+|--since [A-Za-z0-9_:+-]+|--priority [0-7]|-p [0-7]))* --no-pager$',

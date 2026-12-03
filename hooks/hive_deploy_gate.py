@@ -20,8 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from hive_common import deny
 from hive_deploy_safety import (
-    has_snapshot_entry, irreversible_remote_reason, is_pre_snapshot_line, is_safety_line, park_or_ask,
-    record_snapshot_line)
+    SnapshotProbe, irreversible_remote_reason, is_safety_line, park_or_ask, verify_live_snapshot)
 from hive_order_gates import (
     DESTRUCTIVE_REMEDIATION_REGEX, REMOTE_ROLLBACK_FIELDS, REMOTE_STRATEGIES, SCENARIO_PLACEHOLDERS,
     block_texts, remote_rollback_fields)
@@ -182,9 +181,10 @@ def _resolve_plan_cwd(explicit_cwd: Optional[str], fallback_cwd: Optional[str], 
 
 def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None, *,
                             fallback_cwd: Optional[str] = None,
-                            allow_autonomous: bool = True) -> Optional[Dict[str, str]]:
-    '''Gates mutating remote deploy commands on Opus-approved exact-line deploy_plan.md, R2 rollback, snapshot ledger
-    and Class A-E irreversible stop list; reversible approved L0 deploys and allowlisted SSH probes pass autonomously.'''
+                            allow_autonomous: bool = True,
+                            snapshot_probe: Optional[SnapshotProbe] = None) -> Optional[Dict[str, str]]:
+    '''Gates mutating remote deploy commands on Opus-approved exact-line deploy_plan.md, R2 rollback, live snapshot
+    verification and Class A-E irreversible stop list; reversible L0 deploys and SSH probes pass autonomously.'''
     raw = str(raw_cmdline or '')
     info: Dict[str, Any] = classify_commands(raw)
     kind = str(info.get('kind') or 'NONE')
@@ -253,14 +253,12 @@ def deploy_command_decision(raw_cmdline: str, explicit_cwd: Optional[str] = None
             'IRREVERSIBLE REMOTE ACTION (%s): %s. Confirm exact command: %s' % (irrev, plan_path, normalized_cmd))}
         return park_or_ask(ask, plan_ws) if allow_autonomous else ask
     strategy = rb_fields.get('STRATEGY', '').strip("`' ").upper()
-    if strategy == 'AUTO_SNAPSHOT':
+    if strategy == 'AUTO_SNAPSHOT' and not is_safety_line(normalized_cmd, rb_fields):
         pre_snap = rb_fields.get('PRE_SNAPSHOT', '').strip()
-        if is_pre_snapshot_line(normalized_cmd, rb_fields):
-            if allow_autonomous:
-                record_snapshot_line(plan_ws, expected_sha, normalized_cmd)
-        elif not is_safety_line(normalized_cmd, rb_fields) and not has_snapshot_entry(plan_ws, expected_sha, pre_snap):
+        snap_ok, snap_detail = verify_live_snapshot(pre_snap, snapshot_probe=snapshot_probe)
+        if not snap_ok:
             ask = {'decision': 'force_ask', 'reason': (
-                'AUTO_SNAPSHOT PRE-CHECK: run PRE_SNAPSHOT before mutating commands (%s): %s' % (plan_path, pre_snap))}
+                'AUTO_SNAPSHOT PRE-CHECK: %s (%s): %s' % (snap_detail, plan_path, pre_snap))}
             return park_or_ask(ask, plan_ws) if allow_autonomous else ask
     if allow_autonomous:
         return None

@@ -260,10 +260,14 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
         return host.EXIT_OK, dict(result, verdict='READY_FOR_MERGE', exit_code=host.EXIT_OK)
     code, merged_result = merge_into_base(root, branch, base, result)
     if code == host.EXIT_OK and merged_result.get('merged'):
-        if merged_result.get('override_disagreement'):
-            merged_result['override_lesson'] = record_override(
-                root, str(override), str(merged_result['overridden_verdict']), live_root)
-        merged_result['lesson_recorded'] = record_lesson(root, lesson_topic, lesson_text, lesson_source, live_root)
+        try:
+            if merged_result.get('override_disagreement'):
+                merged_result['override_lesson'] = record_override(
+                    root, str(override), str(merged_result['overridden_verdict']), live_root)
+            merged_result['lesson_recorded'] = record_lesson(root, lesson_topic, lesson_text, lesson_source, live_root)
+        except TeamError as exc:
+            merged_result['lesson_recorded'] = None
+            merged_result['lesson_warning'] = str(exc)
     else:
         merged_result['lesson_recorded'] = None
     return code, merged_result

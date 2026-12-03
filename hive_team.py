@@ -343,14 +343,18 @@ def discuss_peer(workspace: str, brief_path: str, model: Optional[str] = None, a
         hive_rate_limit.record_attempt(root, attempt_ok, root / REPLY_RELATIVE if attempt_ok else None, attempt_verdict)
 
 class TeamParser(argparse.ArgumentParser):
-    '''Reports CLI errors as one POSIX line with exit 2 instead of argparse usage text.'''
+    '''Reports CLI errors as one POSIX line with exit 2 and disables abbreviated long flags (allow_abbrev=False).'''
+
+    def __init__(self, *args, **kwargs) -> None:
+        kwargs['allow_abbrev'] = False
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> NoReturn:
         sys.stderr.write('%s:1:1: [FAIL] [HIVE_TEAM:cli] %s\n' % (os.path.abspath(__file__), ' '.join(message.split())))
         sys.exit(EXIT_USAGE)
 
 def add_command(sub, name: str) -> argparse.ArgumentParser:
-    command = sub.add_parser(name)
+    command = sub.add_parser(name, allow_abbrev=False)
     command.add_argument('workspace')
     command.add_argument('--json', action='store_true')
     return command
