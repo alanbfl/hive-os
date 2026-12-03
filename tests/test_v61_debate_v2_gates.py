@@ -294,6 +294,44 @@ def test_sc04_stop_sentinel_joins_closure_and_verbatim_reasons_when_both_missing
     assert dec['decision'] == 'continue' and 'DEBATE CLOSURE' in dec['reason'] and 'VERBATIM PEER VOICE' in dec['reason']
 
 
+CLI_FORWARD_CASES = (
+    ('none', [], {}),
+    ('mode_only', ['--mode', 'design'], {'debate_mode': 'design'}),
+    ('topic_only', ['--topic', 'exp004'], {'topic': 'exp004'}),
+    ('conversation_only', ['--conversation', 'conv-1234'], {'conversation_id': 'conv-1234'}),
+    ('transcript_only', ['--transcript', 'tr.jsonl'], {'transcript_path': 'tr.jsonl'}),
+    ('order_only', ['--order', 'ord.txt'], {'order_path': 'ord.txt'}),
+    ('all_five', ['--mode', 'design', '--topic', 'exp004', '--conversation', 'conv-1234',
+                  '--transcript', 'tr.jsonl', '--order', 'ord.txt'],
+     {'debate_mode': 'design', 'topic': 'exp004', 'conversation_id': 'conv-1234',
+      'transcript_path': 'tr.jsonl', 'order_path': 'ord.txt'}),
+)
+
+
+@pytest.mark.parametrize('extra_argv, expected_extra', [(a, e) for _, a, e in CLI_FORWARD_CASES],
+                         ids=[label for label, _, _ in CLI_FORWARD_CASES])
+def test_sc01_cli_run_forwards_optional_discuss_flags_and_omits_absent(tmp_path, monkeypatch, extra_argv,
+                                                                       expected_extra):
+    '''SC-01: hive_team.run() forwards --mode/--topic/--conversation/--transcript/--order and omits absent None kwargs.'''
+    captured = {}
+
+    def fake_discuss(*args, **kwargs):
+        captured['args'] = args
+        captured['kwargs'] = dict(kwargs)
+        return 0, {'verdict': 'AGREE'}
+
+    monkeypatch.setattr(hive_team, 'discuss_peer', fake_discuss)
+    brief = tmp_path / 'brief.md'
+    brief.write_text('brief\n', encoding='ascii')
+    argv = ['discuss', str(tmp_path), '--brief', str(brief)] + extra_argv
+    code, result = hive_team.run(hive_team.build_parser().parse_args(argv))
+    assert (code, result) == (0, {'verdict': 'AGREE'})
+    expected_base = {'kind': 'behavioral', 'checkpoint': False, 'tcr': False, 'allow_test_deletion': False}
+    assert captured['kwargs'] == dict(expected_base, **expected_extra)
+    for key in ('order_path', 'debate_mode', 'topic', 'conversation_id', 'transcript_path'):
+        assert (key in captured['kwargs']) is (key in expected_extra)
+
+
 def test_sc04_security_membership_line_ceilings_ascii_lf():
     assert {'hive_debate_gate.py', 'hive_infra_truth.py'} <= worktree.HIVE_SECURITY_FILES
     for rel, ceiling in (('hive_team.py', 435), ('hooks/stop_sentinel.py', 500), ('hooks/hive_infra_truth.py', 250),
