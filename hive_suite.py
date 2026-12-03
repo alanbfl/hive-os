@@ -25,6 +25,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from hive_team_git import git, git_z
 from hive_test_ratchet import JS_TEST_SUFFIXES, PY_TEST, python_tests
+import hive_suite_parallel
 
 SUITE_RELATIVE = '.hive/suite.json'
 SUITE_VERSION = 1
@@ -35,6 +36,7 @@ SKIP_DIRS = ('__pycache__', 'node_modules', 'venv', 'dist', 'build')
 DEFAULT_TIMEOUT = 900
 DETECTED = ({'id': 'pytest', 'argv': ['{python}', '-m', 'pytest', 'tests', '-q']},
             {'id': 'npm-test', 'argv': ['npm', 'test']}, {'id': 'tsc', 'argv': ['npx', 'tsc', '--noEmit']})
+DEFAULT_PYTEST_ARGV = list(DETECTED[0]['argv'])
 INI_SOURCES = (('pytest.ini', 'pytest'), ('setup.cfg', 'tool:pytest'), ('pyproject.toml', ''))
 DROPPED_ENV = ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS')
 MISSING_LIST = 20
@@ -265,12 +267,18 @@ def execute(item: dict, root: str, env: Dict[str, str]) -> dict:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def is_default_pytest(item: dict) -> bool:
+    '''True only for the exact auto-detected default pytest command.'''
+    return item.get('id') == 'pytest' and item.get('argv') == DEFAULT_PYTEST_ARGV and item.get('junit') is True
+
+
 def nodeid_key(nodeid: str) -> Tuple[str, str]:
-    '''Maps a pytest nodeid to its JUnit (classname, name) pair.'''
+    '''Maps a pytest nodeid to its JUnit (classname, name) pair, preserving :: inside [param].'''
     path, _, rest = nodeid.partition('::')
-    parts = rest.split('::')
-    module = (path[:-3] if path.endswith('.py') else path).replace('/', '.')
-    return '.'.join([module] + parts[:-1]), parts[-1]
+    head, sep, param = rest.partition('[')
+    parts = head.split('::')
+    module = (path[:-3] if path.endswith('.py') else path).replace('\\', '/').replace('/', '.')
+    return '.'.join([module] + parts[:-1]), parts[-1] + (sep + param if sep else '')
 
 
 def matches(entry: dict, case: Case) -> bool:
@@ -310,11 +318,19 @@ def static_tests(files: Sequence[str], read: Reader) -> List[Tuple[str, str]]:
     return pairs
 
 
-def run_commands(root: str, commands: Sequence[dict], quarantine: Sequence[dict],
-                 result: dict) -> List[Case]:
+def run_commands(root: str, commands: Sequence[dict], quarantine: Sequence[dict], result: dict,
+                 parallel_ids: Sequence[str] = (), workers: int = 1, reverse_shards: bool = False) -> List[Case]:
     '''Runs each command, re-running a failure once; appends FLAKY warnings and SUITE_FAILED findings.'''
     env, cases = suite_env(root), []
     for item in commands:
+        if workers > 1 and item['id'] in parallel_ids and is_default_pytest(item):
+            parallel_cases = hive_suite_parallel.run_parallel_pytest(
+                item, root, env, quarantine, result, workers=workers, reverse=reverse_shards,
+                execute=execute, judge=judge, line_fn=line, resolve_executable=resolve_executable,
+                nodeid_key=nodeid_key)
+            if parallel_cases is not None:
+                cases += parallel_cases
+                continue
         outcome = execute(item, root, env)
         detail = judge(item, outcome, quarantine)
         if detail is not None:
@@ -337,7 +353,9 @@ def run_suite(workspace: str, base: str, allow_test_deletion: bool = False,
     try:
         base_suite = parse_suite(base_read(SUITE_RELATIVE), 'base')
         head_suite = parse_suite(head_read(SUITE_RELATIVE), 'HEAD')
-    except SuiteConfigError as exc:
+        workers = hive_suite_parallel.resolve_workers(os.environ)
+        reverse_shards = hive_suite_parallel.resolve_shard_order(os.environ)
+    except (SuiteConfigError, ValueError) as exc:
         return dict(result, verdict='FAIL', findings=[line(os.path.join(root, SUITE_RELATIVE), 'FAIL',
                                                            'SUITE_CONFIG_INVALID', str(exc))])
     if not allow_test_deletion:
@@ -345,6 +363,7 @@ def run_suite(workspace: str, base: str, allow_test_deletion: bool = False,
     files = head_files(root_path)
     base_commands = base_suite['commands'] if base_suite else detect_commands(
         git_z(root_path, 'ls-tree', '-r', '--name-only', '-z', base), base_read)
+    parallel_ids = tuple(item['id'] for item in base_commands if is_default_pytest(item))
     base_ids = {item['id'] for item in base_commands}
     added = [item for item in (head_suite or {}).get('commands', []) if item['id'] not in base_ids]
     commands = merge_commands(base_commands, detect_commands(files, head_read), added)
@@ -360,7 +379,8 @@ def run_suite(workspace: str, base: str, allow_test_deletion: bool = False,
     result['commands'] = [item['id'] for item in commands]
     if not commands:
         return dict(result, verdict='FAIL' if result['findings'] else 'NONE')
-    cases = run_commands(root, commands, valid, result)
+    cases = run_commands(root, commands, valid, result, parallel_ids=parallel_ids, workers=workers,
+                         reverse_shards=reverse_shards)
     executed = {(case[0], case[1].split('[', 1)[0]) for case in cases}
     missing = ['%s::%s' % pair for pair in static_tests(files, head_read) if pair not in executed]
     if missing:
