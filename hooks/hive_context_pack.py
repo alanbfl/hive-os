@@ -63,7 +63,7 @@ def _read_jsonl(path: Path) -> List[dict]:
 
 def _tail_matches_discuss(path: Path, brief_path: Optional[str]) -> bool:
     records = _read_jsonl(path)[-TAIL_SCAN_LINES:]
-    brief_name = Path(brief_path).name.lower() if brief_path else ''
+    brief_name = str(brief_path).replace('\\', '/').rstrip('/').rsplit('/', 1)[-1].lower() if brief_path else ''
     for rec in reversed(records):
         if rec.get('type') != 'PLANNER_RESPONSE':
             continue

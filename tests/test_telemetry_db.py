@@ -85,8 +85,8 @@ def test_init_db_is_idempotent(db):
 def test_db_path_resolution_order(tmp_path, monkeypatch):
     monkeypatch.delenv(tdb.ENV_DB, raising=False)
     assert tdb.resolve_db_path() == tdb.DEFAULT_DB
-    assert tdb.DEFAULT_DB.endswith(
-        os.path.join('The_Hive', '.scratchpad', 'hive_telemetry.db'))
+    assert tdb.DEFAULT_DB.lower().endswith(
+        os.path.join('the_hive', '.scratchpad', 'hive_telemetry.db'))
     env_path = str(tmp_path / 'env.db')
     monkeypatch.setenv(tdb.ENV_DB, env_path)
     assert tdb.resolve_db_path() == env_path
@@ -98,7 +98,7 @@ def test_record_run_success_row(db):
                             task_name='Sprint 1', db_path=db)
     rows = query(db, 'SELECT * FROM runs WHERE id = ?', (run_id,))
     assert len(rows) == 1
-    row = dict(zip(tdb.RUN_COLUMNS, rows[0]))
+    row = dict(zip(tdb.RUN_COLUMNS, rows[0], strict=True))
     assert row['subproject'] == 'DespiecePRO'
     assert row['model'] == 'opus'
     assert row['duration_sec'] == 12.5
