@@ -29,7 +29,7 @@ HIVE_SECURITY_FILES = frozenset((
     'hive_common.py', 'hive_project.py', 'hive_governance.py', 'hive_order_gates.py', 'hive_os_reconciler.py',
     'hive_team.py', 'hive_team_git.py', 'hive_team_finish.py', 'hive_team_worktree.py', 'hive_team_prune.py',
     'hive_team_audit.py', 'hive_order_hash.py', 'hive_peer_telemetry.py', 'hive_rate_limit.py', 'lessons_manager.py',
-    'telemetry_db.py', 'stop_sentinel.py', 'hive_recall.py', 'hive_experiment_core.py'))
+    'telemetry_db.py', 'stop_sentinel.py', 'hive_recall.py', 'hive_experiment_core.py', 'hive_pareto_gate.py'))
 TEST_CONFIG_FILES = frozenset(('conftest.py', 'pytest.ini'))
 SECURITY_FILES = HIVE_SECURITY_FILES | TEST_CONFIG_FILES
 RED_LINE_FILES = frozenset((
@@ -43,7 +43,7 @@ RED_LINE_FILES = frozenset((
     'hive_arbiter.py', 'hive_paths.py', 'hive_context_pack.py', 'hive_infra_truth.py',
     'hive_plain_report.py', 'hive_redact.py', 'hive_test_ratchet.py', 'hive_test_integrity.py',
     'hive_suite.py', 'conftest.py', 'pytest.ini', '_git_fixtures.py', 'test_red_lines.py',
-    'hive_experiment_core.py'))
+    'hive_experiment_core.py', 'hive_pareto_gate.py'))
 SECURITY_SUFFIXES = ('.hive/suite.json',)
 PROTECTED = ('main', 'master', 'head')
 HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')

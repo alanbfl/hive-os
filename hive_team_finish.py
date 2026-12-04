@@ -72,6 +72,14 @@ def load_verifiers(workspace: Path) -> dict:
     return {name: live_import(name, Path(workspace).resolve()) for name in VERIFIERS}
 
 
+def run_pareto_gate(root: Path, base: str, spec_path: str, results_path: str,
+                    live_root: Optional[Path]) -> dict:
+    '''Loads hive_experiment_core and hive_pareto_gate strictly from LIVE_DIR and verifies the experiment proof.'''
+    live_import('hive_experiment_core', root)
+    gate = live_import('hive_pareto_gate', root)
+    return gate.verify_pareto_proof(str(root), base, spec_path, results_path, live_root=live_root)
+
+
 def record_lesson(root: Path, topic: Optional[str], text: Optional[str], source: str,
                   live_root: Optional[Path], dry_run: bool = False) -> Optional[dict]:
     if not topic or not text:
@@ -193,13 +201,15 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
                        live_root: Optional[Path] = None, allow_test_deletion: bool = False,
                        suite_runner: Optional[SuiteRunner] = None,
                        override_disagreement: Optional[str] = None,
-                       allow_red_line_change: bool = False) -> Tuple[int, dict]:
+                       allow_red_line_change: bool = False,
+                       experiment_spec: Optional[str] = None,
+                       experiment_results: Optional[str] = None) -> Tuple[int, dict]:
     '''Verifies a team/* branch against its base, records an optional live lesson and merges only on merge. merge
     first needs a clean working tree outside .scratchpad/ and peer approval (NO_PEER_DEBATE, STALE_PEER_REVIEW,
     PEER_DISAGREEMENT, HOLLOW_REVIEW, RED_LINE_CHANGE or a Lane B code otherwise), so unreviewed branch code never
-    executes. Then any change runs the Arbiter, the Test-Count Ratchet and test integrity (unless allow_test_deletion)
-    and the full-repo suite; a FAIL never merges. override_disagreement (Alan's reason) lets only a FRESH non-AGREE or
-    edit-round review merge.'''
+    executes. Optional paired experiment_spec/experiment_results enforce a closed PROMOTE Pareto proof bound to the
+    branch before verifiers and suite run. Then any change runs the Arbiter, the Test-Count Ratchet and test
+    integrity (unless allow_test_deletion) and the full-repo suite; a FAIL never merges.'''
     host = team()
     root = require_workspace(workspace)
     branch = require_team_branch(root, 'finish')
@@ -215,6 +225,10 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
     dirty = [line[3:] for line in status if line.strip() and not line[3:].strip('"').startswith(SCRATCH_PREFIX)]
     if dirty:
         raise TeamError('finish --merge refused: uncommitted changes on %s: %s' % (branch, ', '.join(dirty[:10])))
+    spec_arg = (experiment_spec or '').strip() or None
+    results_arg = (experiment_results or '').strip() or None
+    if bool(spec_arg) != bool(results_arg):
+        raise TeamError('finish requires both --experiment-spec and --experiment-results together')
     changed, files = all_changed_files(root, base), changed_code_files(root, base)
     result: Dict[str, object] = {'branch': branch, 'base_branch': base, 'merged': False, 'expectation_changes': []}
     if merge:
@@ -224,6 +238,16 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
     else:
         review, peer_verdict, edit_round = latest_review(root, False)
         result.update(peer_review=review, peer_verdict=peer_verdict, peer_review_allow_edits=edit_round)
+    if spec_arg and results_arg:
+        pareto = run_pareto_gate(root, base, spec_arg, results_arg, live_root)
+        result.update(pareto_gate=pareto.get('verdict'), pareto_code=pareto.get('code'),
+                      pareto_experiment_id=pareto.get('experiment_id'), pareto_sha256=pareto.get('sha256'))
+        if pareto.get('verdict') != 'PASS':
+            return host.EXIT_FAIL, dict(result, verdict='PARETO_GATE_FAILED', exit_code=host.EXIT_FAIL,
+                                        detail=str(pareto.get('detail') or 'pareto proof rejected'))
+        result['pareto_bound_artifacts'] = list(pareto.get('bound_artifacts') or [])
+    else:
+        result['pareto_gate'] = 'SKIPPED'
     suite = dict(SKIPPED_SUITE)
     if changed:
         verifiers = load_verifiers(root)
@@ -278,6 +302,7 @@ def register_finish_parser(add_command, sub, lesson_sources) -> None:
     finish = add_command(sub, 'finish')
     for flag in ('--allow-test-deletion', '--allow-red-line-change', '--merge'):
         finish.add_argument(flag, action='store_true')
-    for flag in ('--base', '--lesson-topic', '--lesson-text', '--override-disagreement'):
+    for flag in ('--base', '--lesson-topic', '--lesson-text', '--override-disagreement',
+                 '--experiment-spec', '--experiment-results'):
         finish.add_argument(flag, default=None)
     finish.add_argument('--lesson-source', choices=lesson_sources, default='TEAM_DEBATE')

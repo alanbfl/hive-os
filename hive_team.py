@@ -403,7 +403,9 @@ def run(args: argparse.Namespace) -> Tuple[int, dict]:
     if args.command == 'finish':
         extra: Dict[str, Any] = {**({'override_disagreement': args.override_disagreement}
                                     if args.override_disagreement is not None else {}),
-                                 **({'allow_red_line_change': True} if args.allow_red_line_change else {})}
+                                 **({'allow_red_line_change': True} if args.allow_red_line_change else {}),
+                                 **({'experiment_spec': args.experiment_spec} if args.experiment_spec else {}),
+                                 **({'experiment_results': args.experiment_results} if args.experiment_results else {})}
         return finish_team_branch(args.workspace, args.merge, args.base, args.lesson_topic, args.lesson_text,
                                   args.lesson_source, allow_test_deletion=args.allow_test_deletion, **extra)
     if args.action == 'start':
