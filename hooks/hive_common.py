@@ -3,7 +3,7 @@ import os
 import re
 
 URL_SCHEME_RE = re.compile(r'[a-z][a-z0-9+.-]*://\S*', re.IGNORECASE)
-ABS_CMD_PATH_RE = re.compile(r'(?:[a-z]:[\\/]|(?:^|[\s"\'=:(])/(?:[a-z0-9._-]+/)+)', re.IGNORECASE)
+ABS_CMD_PATH_RE = re.compile(r'(?:(?<![a-z0-9_])[a-z]:[\\/]|(?:^|[\s"\'=:(])/(?:[a-z0-9._-]+/)+)', re.IGNORECASE)
 
 
 def deny(reason):

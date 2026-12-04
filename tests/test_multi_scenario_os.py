@@ -26,7 +26,7 @@ RULE_NAME = 'multi-scenario-engineering.md'
 RULE_PATH = CLAUDE_DIR / 'rules' / RULE_NAME
 RETIRED_RULES_DIR = GEMINI_DIR / 'rules'
 QUADRANTS = ('HAPPY_PATH', 'NO_OP', 'EDGE_CONFLICT', 'FAILURE_RECOVERY')
-INDEX_POINTER = ' Polyrepo Index: C:\\The_Hive\\.agents\\knowledge\\INDEX.md.'
+INDEX_POINTER = ' Polyrepo Index: ' + hive_recall.HIVE_INDEX_FILE + '.'
 SCOPE = 'COGNITION:MULTI_SCENARIO:MATRIX_GATE'
 POSIX_LINE = re.compile(r':\d+:1: \[[A-Z_]+\] ')
 

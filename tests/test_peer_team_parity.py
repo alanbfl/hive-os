@@ -126,7 +126,7 @@ def test_sc01_recall_identity_is_peer_team_default(tmp_path):
     for token in ('Peer Team', 'Alan', 'Claude', 'V6.0'):
         assert token in hive_recall.L0_IDENTITY, token
     for token in ('team/*', 'hive_team.py', 'hive_arbiter.py', "'Modo autonomo X rondas'", "'Resumen para Alan'",
-                  'finish --merge', '~/.gemini', '~/.claude', 'C:\\The_Hive\\scripts', 'l1_orders.txt'):
+                  'finish --merge', '~/.gemini', '~/.claude', hive_recall.HIVE_SCRIPTS_ROOT, 'l1_orders.txt'):
         assert token in hive_recall.L0_HARD_CONSTRAINTS, token
     assert hive_recall.L0_IDENTITY + '\n' + hive_recall.L0_HARD_CONSTRAINTS in recall_message(tmp_path / 'absent')
 
@@ -439,7 +439,7 @@ def test_sc03_recall_directive_on_main_or_master(repo, base):
     if base == 'master':
         git(repo, 'branch', '-m', 'main', 'master')
     message = recall_message(repo)
-    line = DIRECTIVE + base + '. Open a team/* branch via python C:\\The_Hive\\scripts\\hive_team.py branch <ws> <slug>'
+    line = DIRECTIVE + base + '. Open a team/* branch via python ' + hive_recall.HIVE_TEAM_SCRIPT + ' branch <ws> <slug>'
     assert line in message and '(do not use l1_launcher.py for product code).' in message
     assert message.index('Active Workspace: ' + str(repo)) < message.index(DIRECTIVE)
     assert message.index(DIRECTIVE) < message.index('[L0 SOVEREIGN ARCHITECT IDENTITY]')
