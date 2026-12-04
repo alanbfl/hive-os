@@ -21,6 +21,9 @@ def fold(path):
     return os.path.normpath(path).replace("\\", "/").rstrip("/").lower()
 
 def default_hive_root(os_name=None):
+    override = os.environ.get("HIVE_ROOT", "").strip()
+    if override:
+        return override
     name = os.name if os_name is None else os_name
     return "C:\\The_Hive" if name == "nt" else "/opt/the_hive"
 

@@ -11,9 +11,10 @@ if BRICK_DIR not in sys.path:
     sys.path.insert(0, BRICK_DIR)
 
 try:
-    from hive_common import default_hive_root, deny, has_absolute_path_arg, read_text
+    from hive_common import deny, has_absolute_path_arg, read_text
     from hive_project import LOOP_FILES, governing_project, invocation_dirs, resolve_project_dir
-    from hive_sterilization import check_terminal_sterilization, is_genuine_pytest, strip_shell_comments, without_helper_runs
+    from hive_sterilization import (
+        HIVE_SCRIPTS_DIR, check_terminal_sterilization, is_genuine_pytest, strip_shell_comments, without_helper_runs)
     from hive_governance import commit_violation, launch_violation
     from hive_git_guard import git_main_guard_violation, has_git_commit_subcommand
     from hive_recall import process_pre_invocation
@@ -90,8 +91,7 @@ RULE_ID_REGEX = r'^\s*(?:#{1,6}[ \t]+)?(\d+\.\d+)\.'
 RULE_TAG_REGEX = r'\[ENFORCER_DENY_REGEX(_FILETYPES)?:\s*"(.*?)"\]'
 PYTEST_MODULE_REGEX = r'\bpython3?(?:\.exe)?["\']?[ \t]+-m[ \t]+pytest\b'
 HITL_REASON = "HUMAN-IN-THE-LOOP SHIELD: L0 cannot invoke Claude autonomously. The Human Architect must explicitly click Proceed to authorize this execution. (NOTE: This freezes the execution state to prevent context degradation)."
-HIVE_SCRIPTS_ROOT = os.environ.get("HIVE_SCRIPTS_DIR") or os.path.join(
-    os.environ.get("HIVE_ROOT") or default_hive_root(), "scripts")
+HIVE_SCRIPTS_ROOT = HIVE_SCRIPTS_DIR
 HIVE_TEAM_CMD = os.path.join(HIVE_SCRIPTS_ROOT, "hive_team.py")
 OS_PROTECTION_REASON = ("L0/L1 ABSOLUTE SEGREGATION (OS/TIER-1 PROTECTION): executable code under ~/.gemini, ~/.claude, "
                         + HIVE_SCRIPTS_ROOT + " and Tier-1 paths is never writable from a file tool, not even on a team/* "

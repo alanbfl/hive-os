@@ -45,7 +45,7 @@ LEDGER_REASON = ("EXPERIMENT LEDGER GATE: .agents/knowledge/EXPERIMENTS.md chang
 
 
 def hive_root(os_name=None):
-    return os.environ.get('HIVE_ROOT') or default_hive_root(os_name)
+    return default_hive_root(os_name)
 
 
 def live_scripts_dir():
