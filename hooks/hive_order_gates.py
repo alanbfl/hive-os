@@ -3,6 +3,7 @@
 Each gate inspects the content an orders file will hold after a write and
 returns a deny reason string, or None when the order honours the gate.
 """
+import os
 import re
 
 ORDERS_FILE_NAME = "l1_orders.txt"
@@ -25,7 +26,8 @@ CODE_DICTATION_REGEXES = (
 )
 CODE_DICTATION_REASON = "ANTI-CODE DICTATION VIOLATION (Rule 3.5): L0 is strictly forbidden from writing code, pseudo-code, variable assignments, function declarations, or syntax blocks inside l1_orders.txt. Formulate instructions exclusively as functional specifications, state machines, and acceptance criteria; delegate all code generation to L1."
 
-CANONICAL_AST_CHECKER = r"C:\Users\alanb\.gemini\config\skills\ast-quality-auditor\scripts\ast_checker.py"
+CANONICAL_AST_CHECKER = os.path.join(
+    os.path.expanduser("~"), ".gemini", "config", "skills", "ast-quality-auditor", "scripts", "ast_checker.py")
 BARE_AST_CHECKER_REGEX = r'(?<![\\/\w.-])ast_checker\.py'
 CRYPTO_AST_CHECKER_REGEX = r'crypto[\\/]+scripts[\\/]+ast_checker\.py'
 
@@ -51,7 +53,7 @@ SINGLE_QUOTED_REGEX = r"(?<!\w)'[^'\n]*'(?!\w)"
 TARGETS_HEADER_REGEX = r'^TARGETS?(?:\s*:(.*)|\s*)$'
 # L0 Order Robustness Gate: an order names its blast radius, invariants, limits, absolute targets, and executable proof
 ROBUSTNESS_BLOCKS = ("blast_radius", "invariants", "negative_constraints", "runtime_verification")
-ABSOLUTE_TARGET_REGEX = r'^(?:[a-z]:[\\/]|/opt/)'
+ABSOLUTE_TARGET_REGEX = r'^(?:[a-z]:[\\/]|/(?!/)[^\s/]+/[^\s]+)'
 VERIFICATION_COMMAND_REGEX = (r'(?<![\w-])(?:pytest|py\.test|unittest|python3?|npm|npx|vitest|jest|tsc|curl|docker|pct|qm'
                               r'|ha|wrangler|supabase|cargo|go\s+test|pwsh|powershell)(?![\w-])')
 WEASEL_PHRASES = ("works properly", "works correctly", "works as expected", "handles errors cleanly",

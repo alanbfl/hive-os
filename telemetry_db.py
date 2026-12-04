@@ -30,8 +30,10 @@ from contextlib import closing
 from datetime import datetime, timezone
 from urllib.request import pathname2url
 
+import hive_paths
+
 ENV_DB = 'HIVE_TELEMETRY_DB'
-DEFAULT_DB = os.path.join('C:' + os.sep, 'The_Hive', '.scratchpad', 'hive_telemetry.db')
+DEFAULT_DB = os.path.join(str(hive_paths.default_hive_root()), '.scratchpad', 'hive_telemetry.db')
 STATUS_PASS = 'PASS'
 STATUSES = (STATUS_PASS, 'FAIL_EXIT_CODE', 'REJECTED_DISCLAIMER',
             'REJECTED_SANDWICH', 'CHALLENGE')

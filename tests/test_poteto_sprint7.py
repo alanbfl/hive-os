@@ -77,6 +77,9 @@ def launch(tmp_path, root, text, writes):
     shims = tmp_path / 'bin'
     shims.mkdir(exist_ok=True)
     (shims / 'claude.cmd').write_text('@"%s" "%s" "%s"\n' % (sys.executable, agent, plan), encoding='ascii')
+    posix_shim = shims / 'claude'
+    posix_shim.write_text('#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' % (sys.executable, agent, plan), encoding='ascii')
+    posix_shim.chmod(0o755)
     env = dict(os.environ, PATH=str(shims) + os.pathsep + os.environ.get('PATH', ''),
                HIVE_TELEMETRY_DB=str(tmp_path / 'telemetry.db'), HIVE_SCRIPTS_DIR=str(SCRIPTS_DIR),
                PYTHONPATH=str(SCRIPTS_DIR))

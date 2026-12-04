@@ -2,7 +2,7 @@
 import os
 import re
 
-from hive_common import deny, fold
+from hive_common import default_hive_root, deny, fold
 from hive_shell_text import join_line_continuations, split_statements, split_statements_all, strip_shell_comments
 
 # Source-file extensions L0 must never create or mutate from the terminal (documents .md/.txt are deliberately excluded).
@@ -45,8 +45,12 @@ PYTEST_INVOKE_REGEX = (
 # Helper scripts L0 may run, pinned to their live location: skill-native scripts in their skill directory and the
 # canonical Hive tools in the single Hive scripts directory (HIVE_SCRIPTS_DIR, else HIVE_ROOT\scripts).
 SKILLS_DIR = os.path.join(os.path.expanduser("~"), ".gemini", "config", "skills")
-HIVE_SCRIPTS_DIR = os.environ.get("HIVE_SCRIPTS_DIR") or os.path.join(
-    os.environ.get("HIVE_ROOT") or os.path.join("C:" + os.sep, "The_Hive"), "scripts")
+def default_scripts_dir(os_name=None):
+    return os.environ.get("HIVE_SCRIPTS_DIR") or os.path.join(
+        os.environ.get("HIVE_ROOT") or default_hive_root(os_name), "scripts")
+
+
+HIVE_SCRIPTS_DIR = default_scripts_dir()
 HELPER_SCRIPTS = (
     ("l1-order-compiler", "snapshot_manager.py"),
     ("ast-quality-auditor", "ast_checker.py"),

@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Dict, Optional, Sequence, Set, Tuple
 
+from hive_common import default_hive_root
 from hive_shell_lex import base_cmd, unquote_token
 
 PROBE_HOSTS_ENV = 'HIVE_SSH_PROBE_HOSTS'
@@ -52,7 +53,7 @@ def resolve_hive_root() -> Path:
             return parent.parent
         if parent.name.lower() == '.worktrees':
             return parent.parent
-    return Path(os.path.join('C:' + os.sep, 'The_Hive'))
+    return Path(default_hive_root())
 
 
 def load_allowed_hosts(hive_root: Optional[Path] = None) -> Set[str]:

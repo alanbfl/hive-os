@@ -6,6 +6,15 @@ from pathlib import Path
 from typing import Optional
 
 
+def default_hive_root(os_name: Optional[str] = None) -> Path:
+    '''Return HIVE_ROOT env or OS default root (C:\\The_Hive on nt, /opt/the_hive on POSIX).'''
+    override = os.environ.get('HIVE_ROOT', '').strip()
+    if override:
+        return Path(override)
+    name = os.name if os_name is None else os_name
+    return Path('C:\\The_Hive' if name == 'nt' else '/opt/the_hive')
+
+
 def resolve_hive_root(start_dir: Optional[Path] = None) -> Path:
     '''Return HIVE_ROOT env or the polyrepo root without spawning git, resolving linked worktrees via .git/commondir.'''
     override = os.environ.get('HIVE_ROOT')

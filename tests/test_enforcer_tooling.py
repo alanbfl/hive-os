@@ -22,8 +22,7 @@ hive_enforcer = importlib.import_module('hive_enforcer')
 
 HIVE_ROOT = hive_team_worktree.primary_root(Path(__file__).resolve().parent.parent).parent
 LESSONS_PATH = HIVE_ROOT / '.agents' / 'knowledge' / 'LESSONS.md'
-CANONICAL = ('C:\\Users\\alanb\\.gemini\\config\\skills\\ast-quality-auditor'
-             '\\scripts\\ast_checker.py')
+CANONICAL = hive_enforcer.CANONICAL_AST_CHECKER
 DESPIECE_ORDERS = ('C:\\The_Hive'
                    '\\DespiecePRO\\.scratchpad\\l1_orders.txt')
 CRYPTO_ORDERS = ('C:\\The_Hive'

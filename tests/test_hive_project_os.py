@@ -12,7 +12,7 @@ if str(HOOKS_DIR) not in sys.path:
 import hive_governance
 import hive_project
 
-LIVE_SCRIPTS = Path('C:/The_Hive/scripts')
+LIVE_SCRIPTS = Path(__file__).resolve().parents[1]
 MARKERS = ('INFRASTRUCTURE.yml', '.env.global')
 
 

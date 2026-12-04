@@ -176,6 +176,8 @@ def launch_workspace(tmp_path, response, yaml_body=None):
     plan.write_text(json.dumps({'capture': str(tmp_path / 'fed.txt'), 'writes': writes}), encoding='ascii')
     agent = write(tmp_path / 'agent.py', AGENT)
     shim = write(tmp_path / 'bin' / 'claude.cmd', '@"%s" "%s" "%s"\n' % (sys.executable, agent, plan))
+    posix_shim = write(tmp_path / 'bin' / 'claude', '#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' % (sys.executable, agent, plan))
+    posix_shim.chmod(0o755)
     env = dict(os.environ, PATH=str(shim.parent) + os.pathsep + os.environ.get('PATH', ''),
                HIVE_TELEMETRY_DB=str(tmp_path / 'telemetry.db'), HIVE_SCRIPTS_DIR=str(SCRIPTS_DIR),
                PYTHONPATH=str(SCRIPTS_DIR))

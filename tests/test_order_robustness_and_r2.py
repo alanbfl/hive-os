@@ -27,8 +27,8 @@ hive_order_gates = importlib.import_module('hive_order_gates')
 hive_recall = importlib.import_module('hive_recall')
 
 ORDERS = 'C:\\The_Hive\\DespiecePRO\\.scratchpad\\l1_orders.txt'
-AUDITOR = 'C:\\Users\\alanb\\.gemini\\config\\skills\\ast-quality-auditor\\scripts\\ast_checker.py'
-LAUNCHER_PATH = 'C:\\Users\\alanb\\.gemini\\config\\skills\\l1-order-compiler\\scripts\\l1_launcher.py'
+AUDITOR = hive_order_gates.CANONICAL_AST_CHECKER
+LAUNCHER_PATH = str(LAUNCHER_DIR / 'l1_launcher.py')
 SOURCE_TARGET = 'C:\\The_Hive\\DespiecePRO\\src\\service.py'
 DEPLOY_TARGET = 'C:\\The_Hive\\crypto\\.scratchpad\\deploy_notes.md'
 MATRIX = ('<scenario_matrix>\n- SC-01 [HAPPY_PATH]: valid order passes every gate\n'

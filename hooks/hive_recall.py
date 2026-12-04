@@ -10,16 +10,21 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 
-from hive_common import read_text
+from hive_common import default_hive_root, read_text
 from hive_governance import governance_alert
 from hive_peer_mode import git_branch_for_path, is_team_branch, load_active_session
+
+HIVE_ROOT_DIR = os.environ.get('HIVE_ROOT') or default_hive_root()
+HIVE_SCRIPTS_ROOT = os.environ.get('HIVE_SCRIPTS_DIR') or os.path.join(HIVE_ROOT_DIR, 'scripts')
+HIVE_TEAM_SCRIPT = os.path.join(HIVE_SCRIPTS_ROOT, 'hive_team.py')
+HIVE_INDEX_FILE = os.path.join(HIVE_ROOT_DIR, '.agents', 'knowledge', 'INDEX.md')
 
 # L0 Sovereign Architect identity, injected on every model invocation (PreInvocation).
 L0_IDENTITY = ("L0 IDENTITY: Gemini, equal peer of Alan (Human Architect) and Claude in the 3-member The Hive Peer Team "
                "V6.0; Senior Architect, Strategist & Prompt Engineer.")
 L0_HARD_CONSTRAINTS = (
     "HARD CONSTRAINTS: The Hive Peer Team is the default workflow. Product work happens on team/* git branches via "
-    "C:\\The_Hive\\scripts\\hive_team.py: Gemini and Claude both edit the same team/* branch by single-branch "
+    + HIVE_TEAM_SCRIPT + ": Gemini and Claude both edit the same team/* branch by single-branch "
     "relay, and hive_arbiter.py (Levels 1-4) judges every code edit. Recognize Alan's phrase 'Modo autonomo X "
     "rondas' automatically and start an autonomous session capped at X rounds. Present Claude's 'Resumen para "
     "Alan' from .scratchpad/peer_reply.md verbatim; stop_sentinel.py holds a voluntary Stop that omits it after "
@@ -27,7 +32,7 @@ L0_HARD_CONSTRAINTS = (
     "handoffs, and infra or OS changes run a read-only hive_team.py discuss debate with Claude before any code "
     "(Sonnet default, Opus for network edge, power, or live money, 3-round diagnosis cap); trivial factual lookups "
     "are a NO-OP, and a skipped debate is recorded as PEER_DEBATE_MISSED. main/master, Tier-1 files and OS scripts "
-    "(~/.gemini, ~/.claude, C:\\The_Hive\\scripts) stay protected: change them only through deterministic Variant "
+    "(~/.gemini, ~/.claude, " + HIVE_SCRIPTS_ROOT + ") stay protected: change them only through deterministic Variant "
     "D l1_orders.txt orders delegated to L1 (Claude Opus 5.5 / Fable 5.2); a <remote_rollback> order needs a "
     "hive_team.py discuss --order debate whose order_sha256 matches within 24h. Clean team/* merges (hive_team.py "
     "finish --merge) pass autonomously after a read-only VERDICT: AGREE, Arbiter PASS and full suite PASS; "
@@ -43,20 +48,19 @@ L0_ANTI_SYCOPHANCY = (
 )
 L0_POLYREPO_MANDATE = (
     'POLYREPO INFRASTRUCTURE MANDATE: Global config (.env.global, INFRASTRUCTURE.yml, SSH keys) resides strictly '
-    'in the Polyrepo Root: C:\\The_Hive\\. Do not ask the user for LXC '
+    'in the Polyrepo Root: ' + HIVE_ROOT_DIR + os.sep + '. Do not ask the user for LXC '
     'endpoints or SSH keys without checking INFRASTRUCTURE.yml first. Polyrepo Index: '
-    'C:\\The_Hive\\.agents\\knowledge\\INDEX.md.'
+    + HIVE_INDEX_FILE + '.'
 )
 L0_MULTI_SCENARIO_MANDATE = (
     'MULTI-SCENARIO & ANTI-HAPPY-PATH MANDATE: Open every non-trivial architectural or automation proposal with a '
     'State-Transition Truth Table (Initial State x Event -> Guard -> Action / No-Op) plus at least 2 alternative '
     'approaches with their trade-offs. Run the read-only red-team critique as a Peer Team debate (python '
-    'C:\\The_Hive\\scripts\\hive_team.py discuss, never a solo red-team-critic pass) to expose NO_OP gaps, '
+    + HIVE_TEAM_SCRIPT + ' discuss, never a solo red-team-critic pass) to expose NO_OP gaps, '
     'races, and failure states. Surface ambiguous user or business preference forks with 2+ concrete options '
     'instead of assuming one path. Every l1_orders.txt MUST include a 4-quadrant <scenario_matrix> (HAPPY_PATH, '
     'NO_OP, EDGE_CONFLICT, FAILURE_RECOVERY) with unique SC-XX IDs.'
 )
-HIVE_ROOT_DIR = os.environ.get('HIVE_ROOT') or os.path.join('C:' + os.sep, 'The_Hive')
 LESSONS_FILE = os.path.join(HIVE_ROOT_DIR, '.agents', 'knowledge', 'LESSONS.md')
 LESSONS_LIMIT = 5
 VARIANT_D_END = '</constraints>'
@@ -78,7 +82,7 @@ LESSONS_MANAGER_PATH = os.path.join(os.environ.get('HIVE_SCRIPTS_DIR') or os.pat
 PEER_TEAM_HEADER = '[HIVE PEER TEAM ACTIVE]'
 PROTECTED_BRANCHES = ('main', 'master')
 PEER_TEAM_DIRECTIVE = ('PEER TEAM DIRECTIVE: Workspace is on {branch}. Open a team/* branch via python '
-                       'C:\\The_Hive\\scripts\\hive_team.py branch <ws> <slug> and collaborate via hive_team.py '
+                       + HIVE_TEAM_SCRIPT + ' branch <ws> <slug> and collaborate via hive_team.py '
                        '(do not use l1_launcher.py for product code). Non-trivial diagnoses, remediation plans '
                        '(2+ steps), cross-project handoffs, and infra changes require a read-only hive_team.py '
                        'discuss debate first (Sonnet default, Opus for network edge, power, or live money, '
@@ -283,7 +287,7 @@ def get_peer_debate_missed_banner(workspace):
         PEER_DEBATE_MISSED_HEADER,
         'The previous turn delivered a multi-section diagnosis or plan (%s tool calls, %s chars) without a '
         'read-only hive_team.py discuss debate.' % (record.get('tool_calls', 0), record.get('response_chars', 0)),
-        'DIRECTIVE: before acting on that plan, run python C:\\The_Hive\\scripts\\hive_team.py discuss <ws> '
+        'DIRECTIVE: before acting on that plan, run python ' + HIVE_TEAM_SCRIPT + ' discuss <ws> '
         '--brief <brief.md> so Claude critiques it, then present the Resumen para Alan verbatim.'])
 
 

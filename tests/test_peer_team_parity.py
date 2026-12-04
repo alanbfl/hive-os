@@ -164,7 +164,7 @@ def test_sc01_discuss_exposes_arbiter_findings_and_peer_hint(repo, brief):
     code, result = hive_team.discuss_peer(str(repo), str(brief), allow_edits=True, runner=runner,
                                           arbiter=Recorder(PASS_REPORT))
     assert (code, result['arbiter'], result['arbiter_findings']) == (0, 'PASS', [])
-    assert 'C:\\The_Hive\\scripts\\hive_arbiter.py <workspace> --files <paths> --json' in runner.prompts[0]
+    assert f'{hive_team.hive_team_audit.ARBITER_PATH} <workspace> --files <paths> --json' in runner.prompts[0]
     assert 'pyright' in hive_team.PEER_DIRECTIVE and 'Resumen para Alan' in hive_team.PEER_DIRECTIVE
     code, result = hive_team.discuss_peer(str(repo), str(brief), runner=FakeRunner())
     assert code == 0 and result['arbiter'] is None and result['arbiter_findings'] == []

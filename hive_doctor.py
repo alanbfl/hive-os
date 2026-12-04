@@ -13,12 +13,14 @@ import sys
 from types import ModuleType
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import hive_paths
+
 Report = Dict[str, Any]
 Engines = Tuple[ModuleType, ModuleType, ModuleType]
 
 HOME = os.path.expanduser('~')
 HERE = os.path.dirname(os.path.abspath(__file__))
-CANONICAL_SCRIPTS = os.path.join('C:' + os.sep, 'The_Hive', 'scripts')
+CANONICAL_SCRIPTS = os.environ.get('HIVE_SCRIPTS_DIR') or os.path.join(str(hive_paths.default_hive_root()), 'scripts')
 CANONICAL_ANTIGRAVITY = os.path.join(HOME, '.gemini', 'antigravity')
 ANTIGRAVITY_REL = ('.gemini', 'antigravity')
 SKILLS_REL = ('.gemini', 'config', 'skills')

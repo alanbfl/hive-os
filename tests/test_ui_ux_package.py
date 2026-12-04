@@ -12,13 +12,17 @@ from typing import Any
 
 import pytest
 
-HIVE_DIR = Path(r'C:\The_Hive')
-SCRIPTS_DIR = HIVE_DIR / 'scripts'
-LAUNCHER_SCRIPTS_DIR = Path(r'C:\Users\alanb\.gemini\config\skills\l1-order-compiler\scripts')
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import hive_paths
+
+HIVE_DIR = hive_paths.resolve_hive_root(SCRIPTS_DIR)
+LAUNCHER_SCRIPTS_DIR = Path.home() / '.gemini' / 'config' / 'skills' / 'l1-order-compiler' / 'scripts'
 GATE_PATH = SCRIPTS_DIR / 'ui_quality_gate.py'
 AUDITOR_PATH = SCRIPTS_DIR / 'ui_snapshot_auditor.py'
-CLAUDE_RULE = Path(r'C:\Users\alanb\.claude\rules\ui-ux-craft.md')
-GEMINI_RULE = Path(r'C:\Users\alanb\.gemini\config\rules\ui-ux-craft.md')
+CLAUDE_RULE = Path.home() / '.claude' / 'rules' / 'ui-ux-craft.md'
+GEMINI_RULE = Path.home() / '.gemini' / 'config' / 'rules' / 'ui-ux-craft.md'
 LESSONS_PATH = HIVE_DIR / '.agents' / 'knowledge' / 'LESSONS.md'
 CANONICAL_UI_TOOLS = (GATE_PATH, AUDITOR_PATH)
 
