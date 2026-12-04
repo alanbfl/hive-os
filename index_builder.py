@@ -253,7 +253,8 @@ def run(root: str, check: bool, skills_dir: str) -> Report:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry point: index_builder.py [--root <hive_root>] [--check] [--json]."""
-    default_root = os.path.join('C:' + os.sep, 'The_Hive')
+    import hive_paths
+    default_root = str(hive_paths.default_hive_root())
     parser = argparse.ArgumentParser(description='Build or verify the polyrepo capability index.')
     parser.add_argument('--root', default=os.environ.get('HIVE_ROOT') or default_root, help='hive root directory')
     parser.add_argument('--check', action='store_true', help='verify INDEX.md is in sync')

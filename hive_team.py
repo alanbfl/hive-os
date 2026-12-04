@@ -189,7 +189,7 @@ def resolve_claude_bin(binary: str = 'claude') -> Optional[str]:
         return binary
     names = (binary + '.exe', binary + '.cmd', binary) if os.name == 'nt' else (binary,)
     resolved = next((found for found in map(shutil.which, names) if found), None)
-    if resolved and resolved.lower().endswith('.cmd'):
+    if os.name == 'nt' and resolved and resolved.lower().endswith('.cmd'):
         native = Path(resolved).parent / 'node_modules' / '@anthropic-ai' / 'claude-code' / 'bin' / 'claude.exe'
         if native.is_file():
             return str(native)

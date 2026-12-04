@@ -1,5 +1,9 @@
 """Primitives shared by every Hive Enforcer brick."""
 import os
+import re
+
+URL_SCHEME_RE = re.compile(r'[a-z][a-z0-9+.-]*://\S*', re.IGNORECASE)
+ABS_CMD_PATH_RE = re.compile(r'(?:[a-z]:[\\/]|(?:^|[\s"\'=:(])/(?:[a-z0-9._-]+/)+)', re.IGNORECASE)
 
 
 def deny(reason):
@@ -15,3 +19,11 @@ def read_text(file_path):
 def fold(path):
     # Folds a path into one comparable form: separators, case, no trailing separator
     return os.path.normpath(path).replace("\\", "/").rstrip("/").lower()
+
+def default_hive_root(os_name=None):
+    name = os.name if os_name is None else os_name
+    return "C:\\The_Hive" if name == "nt" else "/opt/the_hive"
+
+def has_absolute_path_arg(cmdline):
+    cleaned = URL_SCHEME_RE.sub("", str(cmdline or ""))
+    return bool(ABS_CMD_PATH_RE.search(cleaned))

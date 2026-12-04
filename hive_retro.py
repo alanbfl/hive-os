@@ -20,12 +20,13 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from urllib.request import pathname2url
 
+import hive_paths
 import hive_peer_telemetry
 from telemetry_db import is_synthetic_subproject
 
 TOOL = 'hive_retro.py'
 ENV_DB = 'HIVE_TELEMETRY_DB'
-DEFAULT_ROOT = os.path.join('C:' + os.sep, 'The_Hive')
+DEFAULT_ROOT = str(hive_paths.default_hive_root())
 PAD = '.scratchpad'
 DB_NAME = 'hive_telemetry.db'
 RECOVERY_LOG = 'recovery_distillations.log'

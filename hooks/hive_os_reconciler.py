@@ -14,8 +14,6 @@ from types import ModuleType
 from typing import Any, Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_HIVE_ROOT = os.path.join('C:' + os.sep, 'The_Hive')
-DEFAULT_SCRIPTS = os.path.join(os.environ.get('HIVE_ROOT') or DEFAULT_HIVE_ROOT, 'scripts')
 ROOT_MARKERS = ('INFRASTRUCTURE.yml', '.env.global')
 LOOP_DOCS = ('AUDIT.md', 'TASKS.md')
 LOOP_LIMIT = 450
@@ -32,6 +30,9 @@ def load_module(name: str, folders: List[str]) -> ModuleType:
     return importlib.import_module(name)
 
 
+hive_common = load_module('hive_common', [HERE])
+DEFAULT_HIVE_ROOT = hive_common.default_hive_root()
+DEFAULT_SCRIPTS = os.path.join(os.environ.get('HIVE_ROOT') or DEFAULT_HIVE_ROOT, 'scripts')
 hive_project = load_module('hive_project', [HERE])
 hive_governance = load_module('hive_governance', [HERE])
 

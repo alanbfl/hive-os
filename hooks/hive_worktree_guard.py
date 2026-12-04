@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from hive_common import deny, fold
+from hive_common import default_hive_root, deny, fold
 from hive_sterilization import APPROVED_HELPER_PATHS, HELPER_RUN_REGEX, strip_shell_comments
 
 GIT_TIMEOUT = 3
@@ -44,8 +44,8 @@ LEDGER_REASON = ("EXPERIMENT LEDGER GATE: .agents/knowledge/EXPERIMENTS.md chang
                  "need Alan's explicit approval. Details: ")
 
 
-def hive_root():
-    return os.environ.get('HIVE_ROOT') or os.path.join('C:' + os.sep, 'The_Hive')
+def hive_root(os_name=None):
+    return os.environ.get('HIVE_ROOT') or default_hive_root(os_name)
 
 
 def live_scripts_dir():
