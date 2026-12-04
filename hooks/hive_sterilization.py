@@ -46,8 +46,7 @@ PYTEST_INVOKE_REGEX = (
 # canonical Hive tools in the single Hive scripts directory (HIVE_SCRIPTS_DIR, else HIVE_ROOT\scripts).
 SKILLS_DIR = os.path.join(os.path.expanduser("~"), ".gemini", "config", "skills")
 def default_scripts_dir(os_name=None):
-    return os.environ.get("HIVE_SCRIPTS_DIR") or os.path.join(
-        os.environ.get("HIVE_ROOT") or default_hive_root(os_name), "scripts")
+    return os.environ.get("HIVE_SCRIPTS_DIR") or os.path.join(default_hive_root(os_name), "scripts")
 
 
 HIVE_SCRIPTS_DIR = default_scripts_dir()

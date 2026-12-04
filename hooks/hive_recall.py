@@ -13,9 +13,10 @@ from datetime import datetime, timedelta, timezone
 from hive_common import default_hive_root, read_text
 from hive_governance import governance_alert
 from hive_peer_mode import git_branch_for_path, is_team_branch, load_active_session
+from hive_sterilization import HIVE_SCRIPTS_DIR
 
-HIVE_ROOT_DIR = os.environ.get('HIVE_ROOT') or default_hive_root()
-HIVE_SCRIPTS_ROOT = os.environ.get('HIVE_SCRIPTS_DIR') or os.path.join(HIVE_ROOT_DIR, 'scripts')
+HIVE_ROOT_DIR = default_hive_root()
+HIVE_SCRIPTS_ROOT = HIVE_SCRIPTS_DIR
 HIVE_TEAM_SCRIPT = os.path.join(HIVE_SCRIPTS_ROOT, 'hive_team.py')
 HIVE_INDEX_FILE = os.path.join(HIVE_ROOT_DIR, '.agents', 'knowledge', 'INDEX.md')
 

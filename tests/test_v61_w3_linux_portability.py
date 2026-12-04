@@ -59,6 +59,7 @@ def test_sc01_default_roots_and_dynamic_paths_work_across_nt_and_posix(monkeypat
 def test_sc02_env_overrides_win_over_os_defaults(monkeypatch):
     '''SC-02: HIVE_ROOT and HIVE_SCRIPTS_DIR override OS defaults without touching filesystem state.'''
     monkeypatch.setenv('HIVE_ROOT', '/srv/custom_hive')
+    assert hive_common.default_hive_root('nt') == '/srv/custom_hive'
     assert str(hive_paths.default_hive_root('nt')).replace('\\', '/') == '/srv/custom_hive'
     assert hive_worktree_guard.hive_root('nt') == '/srv/custom_hive'
     monkeypatch.setenv('HIVE_SCRIPTS_DIR', '/srv/custom_scripts')
