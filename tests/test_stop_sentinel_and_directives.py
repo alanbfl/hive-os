@@ -25,7 +25,7 @@ PEER_SKILL = HOME / '.gemini' / 'config' / 'skills' / 'hive-peer-team' / 'SKILL.
 LIVE_MEMORY = Path(hive_recall.HIVE_ROOT_DIR) / '.agents' / 'knowledge' / 'LIVE_MEMORY.md'
 QUADRANTS = ('HAPPY_PATH', 'NO_OP', 'EDGE_CONFLICT', 'FAILURE_RECOVERY')
 DIRECTIVE_PREFIX = ('PEER TEAM DIRECTIVE: Workspace is on {branch}. Open a team/* branch via python '
-                    'C:\\The_Hive\\scripts\\hive_team.py branch <ws> <slug> and collaborate via hive_team.py '
+                    + hive_recall.HIVE_TEAM_SCRIPT + ' branch <ws> <slug> and collaborate via hive_team.py '
                     '(do not use l1_launcher.py for product code).')
 RESUMEN = ('El plan esta casi cerrado. Faltan dos ajustes reales: el hash va sobre la orden y hay que bloquear '
            'el movimiento del registro del debate.')

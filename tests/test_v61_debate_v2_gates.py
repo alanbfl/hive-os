@@ -16,6 +16,7 @@ for entry in (SCRIPTS, SCRIPTS / 'hooks'):
 
 import hive_debate_gate as gate
 import hive_team
+import hive_team_audit
 import hive_team_worktree as worktree
 import stop_sentinel
 from _git_fixtures import clone_repo
@@ -145,7 +146,7 @@ def test_sc01_design_brief_valid_passes_and_injects_safe_ground_truth(tmp_path):
     assert '192.168.42.' not in prompt and 'id_baseline' not in prompt
     assert 'current_round' not in prompt and 'topic_round' not in prompt
     for token in ('DEPENDS ON:', 'private homelab', 'etc.', 'standing CHALLENGE',
-                  'C:\\The_Hive\\scripts\\hive_arbiter.py <workspace> --files <paths> --json', 'pyright',
+                  hive_team_audit.ARBITER_PATH + ' <workspace> --files <paths> --json', 'pyright',
                   'Resumen para Alan'):
         assert token in prompt, token
 

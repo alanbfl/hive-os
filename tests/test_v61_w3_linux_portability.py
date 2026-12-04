@@ -76,6 +76,7 @@ def test_sc02_env_overrides_win_over_os_defaults(monkeypatch):
     ('aider --message "check https://a.com/?next=/x/y/"', False),
     ('aider --message "check http://example.com/a/b/c"', False),
     ('aider --message "run /c flag"', False),
+    ('aider -m "fix bug re:/"', False),
     ('$null | claude --dangerously-skip-permissions --model sonnet --add-dir /opt/the_hive/scripts -p "hi"', True),
     ('$null | claude --dangerously-skip-permissions --model sonnet --add-dir relative_dir -p "hi"', False),
 ])
