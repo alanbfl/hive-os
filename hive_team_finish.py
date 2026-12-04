@@ -271,3 +271,13 @@ def finish_team_branch(workspace: str, merge: bool = False, base_branch: Optiona
     else:
         merged_result['lesson_recorded'] = None
     return code, merged_result
+
+
+def register_finish_parser(add_command, sub, lesson_sources) -> None:
+    '''Registers the finish subcommand flags on the CLI subparser so hive_team.py stays compact.'''
+    finish = add_command(sub, 'finish')
+    for flag in ('--allow-test-deletion', '--allow-red-line-change', '--merge'):
+        finish.add_argument(flag, action='store_true')
+    for flag in ('--base', '--lesson-topic', '--lesson-text', '--override-disagreement'):
+        finish.add_argument(flag, default=None)
+    finish.add_argument('--lesson-source', choices=lesson_sources, default='TEAM_DEBATE')
