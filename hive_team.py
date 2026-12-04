@@ -370,12 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
         discuss.add_argument(flag, action='store_true')
     for flag in ('--order', '--mode', '--topic', '--conversation', '--transcript'):
         discuss.add_argument(flag, default=None)
-    finish = add_command(sub, 'finish')
-    for flag in ('--allow-test-deletion', '--allow-red-line-change', '--merge'):
-        finish.add_argument(flag, action='store_true')
-    for flag in ('--base', '--lesson-topic', '--lesson-text', '--override-disagreement'):
-        finish.add_argument(flag, default=None)
-    finish.add_argument('--lesson-source', choices=LESSON_SOURCES, default='TEAM_DEBATE')
+    hive_team_finish.register_finish_parser(add_command, sub, LESSON_SOURCES)
     hive_team_prune.register_prune_parser(add_command, sub)
     audit = add_command(sub, 'audit')
     audit.add_argument('--verdict', required=True, choices=hive_team_audit.AUDIT_VERDICTS)
