@@ -19,8 +19,8 @@ try:
     from hive_git_guard import git_main_guard_violation, has_git_commit_subcommand
     from hive_recall import process_pre_invocation
     from hive_peer_mode import (
-        DEBATE_RECORD_REASON, debate_record_shell_violation, is_debate_record, is_protected_path, is_ssh_path,
-        is_team_branch_writable, legacy_launcher_violation, peer_command_decision)
+        DEBATE_RECORD_REASON, debate_record_shell_violation, is_debate_record, is_opus_approved_launcher_order,
+        is_protected_path, is_ssh_path, is_team_branch_writable, legacy_launcher_violation, peer_command_decision)
     from hive_deploy_gate import deploy_command_decision
     from hive_deploy_safety import park_or_ask
     from hive_worktree_guard import edit_lock_decision, evidence_file_decision, evidence_shell_violation
@@ -410,6 +410,9 @@ def check_run_command(args, transcript_path, workspace_paths=None):
         legacy = legacy_launcher_violation(project_dir)
         if legacy:
             return legacy
+        # Opus-reviewed l1_launcher.py orders pass autonomously (0 HITL popup); raw claude CLI or unreviewed launches stop at Alan
+        if not re.search(CLAUDE_CLI_REGEX, cmdline) and is_opus_approved_launcher_order(project_dir):
+            return None
         # Every surviving invocation still stops at the Human Architect
         return {"decision": "force_ask", "reason": f"{HITL_REASON} Loop documents verified in: {project_dir}"}
 

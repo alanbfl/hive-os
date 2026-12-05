@@ -398,9 +398,11 @@ def test_sc02_permitted_launches_keep_hitl_force_ask(repo, monkeypatch, kind):
         'no_targets': '<task>\nEXECUTE: x\n</task>\n'}[kind]
     if kind == 'remote':
         hive_team.save_session(str(repo), dict(hive_team.new_state('collaborative', 'main', 6), debate_log=[
-            {'round': 1, 'verdict': 'AGREE', 'allow_edits': False, 'at': hive_team.now_iso(),
+            {'round': 1, 'verdict': 'AGREE', 'allow_edits': False, 'model': 'opus', 'at': hive_team.now_iso(),
              'order_sha256': hive_order_hash.order_sha256(orders)}]))
-    assert_hitl(launch(repo, monkeypatch, orders))
+        assert launch(repo, monkeypatch, orders) == {}
+    else:
+        assert_hitl(launch(repo, monkeypatch, orders))
     if orders is not None:
         assert hpm.legacy_launcher_violation(str(repo)) is None
     assert hpm.legacy_launcher_violation('') is None

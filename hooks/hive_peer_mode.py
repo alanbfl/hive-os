@@ -78,6 +78,7 @@ DEBATE_RECORD_REASON = ("PEER TEAM DEBATE RECORD PROTECTION: .scratchpad/team_se
                         "are written only by python " + PEER_SCRIPT_PATH + " (even on a team/* branch). Read them with "
                         "Get-Content, cat, type or Select-String without redirection. Details: ")
 ORDER_HASH_FILE = 'hive_order_hash.py'
+LAUNCHER_REQUIRED_MODELS = ('opus',)
 REMOTE_REVIEW_DENY_HEAD = 'PEER TEAM REMOTE ORDER REVIEW: '
 REMOTE_REVIEW_REASON = ("an l1_orders.txt carrying <remote_rollback> launches only after a read-only Peer Team review "
                         "of that exact order returned VERDICT: AGREE within 24h. Run python " + PEER_SCRIPT_PATH +
@@ -437,10 +438,29 @@ def remote_review_violation(project_dir, orders, content):
     if session is None:
         return refuse(os.path.join(str(project_dir), SESSION_RELATIVE) + ' is missing, unreadable or malformed.')
     try:
-        approved, reason = order_hash.approval_status(session.get('debate_log'), expected)
+        approved, reason = order_hash.approval_status(session.get('debate_log'), expected,
+                                                      required_models=LAUNCHER_REQUIRED_MODELS)
     except Exception as exc:
         return refuse('approval lookup failed (' + type(exc).__name__ + ').')
     return None if approved else refuse(str(reason) + ' (order_sha256 ' + expected + ').')
+
+
+def is_opus_approved_launcher_order(project_dir):
+    """True iff project_dir/.scratchpad/l1_orders.txt holds a fresh (<24h) read-only Opus AGREE on its canonical
+    order_sha256; fails closed to False on missing, unreadable, stale, edited, or non-Opus reviews."""
+    if not project_dir:
+        return False
+    content, _ = read_order(os.path.join(str(project_dir), ORDERS_RELATIVE))
+    session = load_active_session(project_dir) if content is not None else None
+    if content is None or session is None:
+        return False
+    try:
+        order_hash = load_order_hash()
+        approved, _ = order_hash.approval_status(
+            session.get('debate_log'), order_hash.order_sha256(content), required_models=LAUNCHER_REQUIRED_MODELS)
+    except Exception:
+        return False
+    return bool(approved)
 
 
 def legacy_launcher_violation(project_dir):

@@ -78,9 +78,12 @@ def save_log(repo, *entries):
     hive_team.save_session(str(repo), dict(hive_team.new_state('collaborative', 'main', 6), debate_log=list(entries)))
 
 
-def entry(sha, verdict='AGREE', allow_edits=False, at=None, round_no=1):
+def entry(sha, verdict='AGREE', allow_edits=False, at=None, round_no=1, model: str | None = 'opus'):
     stamp = at if at is not None else hive_team.now_iso()
-    return {'round': round_no, 'verdict': verdict, 'allow_edits': allow_edits, 'at': stamp, 'order_sha256': sha}
+    item = {'round': round_no, 'verdict': verdict, 'allow_edits': allow_edits, 'at': stamp, 'order_sha256': sha}
+    if model is not None:
+        item['model'] = model
+    return item
 
 
 def iso(delta_hours):
@@ -161,15 +164,33 @@ def test_sc01_order_hash_recorded_on_every_round_and_cli_flag(repo, brief, tmp_p
 
 
 def test_sc01_approved_remote_launch_passes_after_enrichment(repo, monkeypatch):
-    '''SC-01: a fresh read-only AGREE on the order hash passes even after lessons/previous_failure injection.'''
+    '''SC-01: a fresh read-only Opus AGREE on the order hash passes autonomously (0 HITL) even after enrichment.'''
     base = order_text('src/app.py')
-    save_log(repo, entry(hoh.order_sha256(base), at=iso(-23.5)))
+    save_log(repo, entry(hoh.order_sha256(base), at=iso(-23.5), model='opus'))
     write_order(repo, hoh.BOM + (LESSONS + base + FAILURE).replace('\n', '\r\n'))
     assert hpm.legacy_launcher_violation(str(repo)) is None
-    decision = launch(repo, monkeypatch)
-    assert decision['decision'] == 'force_ask' and decision['reason'].startswith(hive_enforcer.HITL_REASON)
+    assert hpm.is_opus_approved_launcher_order(str(repo)) is True
+    assert launch(repo, monkeypatch) == {}
     fresh = entry('abc')
-    assert hoh.approval_status([fresh], 'abc') == (True, hoh.APPROVED + ': round 1 AGREE at ' + fresh['at'])
+    assert hoh.approval_status([fresh], 'abc', required_models=('opus',)) == (
+        True, hoh.APPROVED + ': round 1 AGREE at ' + fresh['at'])
+
+
+def test_sc01_opus_approved_os_order_passes_autonomously_and_raw_cli_stays_gated(repo, monkeypatch):
+    '''SC-01: Opus-approved OS order passes with 0 HITL popups; unreviewed, Sonnet, or raw claude CLI stays force_ask.'''
+    base = order_text(Path(hpm.HIVE_SCRIPTS_DIR) / 'hive_team.py', rollback='')
+    write_order(repo, base)
+    sha = hoh.order_sha256(base)
+    assert launch(repo, monkeypatch)['decision'] == 'force_ask'
+    save_log(repo, entry(sha, model='sonnet'))
+    assert hpm.is_opus_approved_launcher_order(str(repo)) is False
+    assert launch(repo, monkeypatch)['decision'] == 'force_ask'
+    save_log(repo, entry(sha, model='opus'))
+    assert hpm.is_opus_approved_launcher_order(str(repo)) is True
+    assert launch(repo, monkeypatch) == {}
+    raw_cli = '$null | claude -p --model "opus" --dangerously-skip-permissions --add-dir "' + str(repo) + '"'
+    raw_dec = run_cmd(raw_cli, repo) or {}
+    assert raw_dec['decision'] == 'force_ask' and raw_dec['reason'].startswith(hive_enforcer.HITL_REASON)
 
 
 # SC-02 NO_OP
@@ -244,16 +265,19 @@ def test_sc02_other_scratchpad_files_and_targets_stay_ascii_lf_under_cap(ro_repo
     ('missing_session', 'missing, unreadable or malformed'), ('no_approval', hoh.MISSING_APPROVAL),
     ('hash_mismatch', hoh.MISSING_APPROVAL), ('agree_then_revise', hoh.VERDICT_NOT_AGREE),
     ('challenge', hoh.VERDICT_NOT_AGREE), ('edit_round', hoh.EDIT_ROUND_VERDICT), ('expired', hoh.EXPIRED_TTL),
+    ('sonnet_model', hoh.MODEL_NOT_ALLOWED), ('missing_model', hoh.MODEL_NOT_ALLOWED),
     ('no_targets_remote', 'missing, unreadable or malformed')))
 def test_sc03_unapproved_remote_orders_denied(repo, monkeypatch, kind, needle):
-    '''SC-03: every unapproved <remote_rollback> launch is denied, including remote orders with zero TARGETS.'''
+    '''SC-03: every unapproved or non-Opus <remote_rollback> launch is denied, including remote orders with zero TARGETS.'''
     text = '<task>\nEXECUTE: x\n</task>\n' + ROLLBACK if kind == 'no_targets_remote' else order_text('src/app.py')
     sha = hoh.order_sha256(text)
-    logs = {'no_approval': [{'round': 1, 'verdict': 'AGREE', 'allow_edits': False, 'at': iso(0)}],
+    logs = {'no_approval': [{'round': 1, 'verdict': 'AGREE', 'allow_edits': False, 'model': 'opus', 'at': iso(0)}],
             'hash_mismatch': [entry(hoh.order_sha256(order_text('src/other.py')))],
             'agree_then_revise': [entry(sha), entry(sha, 'REVISE', round_no=2)],
             'challenge': [entry(sha, 'CHALLENGE')], 'edit_round': [entry(sha), entry(sha, allow_edits=True)],
-            'expired': [entry(sha, at=iso(-24.5))]}
+            'expired': [entry(sha, at=iso(-24.5))],
+            'sonnet_model': [entry(sha, model='sonnet')],
+            'missing_model': [entry(sha, model=None)]}
     if kind in logs:
         save_log(repo, *logs[kind])
     write_order(repo, text)
