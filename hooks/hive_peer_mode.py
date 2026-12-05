@@ -65,11 +65,12 @@ PROTECTED_PEER_REASON = ("OS/TIER-1 PROTECTION: hive_team.py --allow-edits, auto
                          "and finish --merge never run on ~/.gemini, ~/.claude, " + HIVE_SCRIPTS_DIR + " or Tier-1 "
                          "paths, even inside a git repository on a team/* branch. Change OS code through a Variant D "
                          "l1_orders.txt run by l1_launcher.py. Details: ")
-DEBATE_RECORD_NAMES = ('team_session.json', 'peer_reply.md', 'discuss_attempts.json', 'deploy_ledger.jsonl')
+DEBATE_RECORD_NAMES = ('team_session.json', 'peer_reply.md', 'discuss_attempts.json', 'deploy_ledger.jsonl',
+                       'last_failure.posix')
 DEBATE_RECORD_DIR = '.scratchpad'
 DEBATE_RECORD_REGEX = re.compile(
-    r'team_session\.json|peer_reply\.md|discuss_attempts\.json|deploy_ledger\.jsonl|'
-    r'(?:team_s|peer_r|discus|deploy)[^\s\\/"\']*~\d', re.IGNORECASE)
+    r'team_session\.json|peer_reply\.md|discuss_attempts\.json|deploy_ledger\.jsonl|last_failure\.posix|'
+    r'(?:team_s|peer_r|discus|deploy|last_f)[^\s\\/"\']*~\d', re.IGNORECASE)
 PIPELINE_END_REGEX = r'[;&\n]'
 SHELL_EXEC_REGEX = re.compile(r'[<>(){}`]')
 READ_ONLY_VERBS = ('get-content', 'cat', 'type', 'select-string')
@@ -447,12 +448,16 @@ def remote_review_violation(project_dir, orders, content):
 
 def is_opus_approved_launcher_order(project_dir):
     """True iff project_dir/.scratchpad/l1_orders.txt holds a fresh (<24h) read-only Opus AGREE on its canonical
-    order_sha256; fails closed to False on missing, unreadable, stale, edited, or non-Opus reviews."""
+    order_sha256, has no pre-planted <lessons>/<previous_failure> blocks, and targets zero Tier-1 sacred files."""
     if not project_dir:
         return False
     content, _ = read_order(os.path.join(str(project_dir), ORDERS_RELATIVE))
     session = load_active_session(project_dir) if content is not None else None
     if content is None or session is None:
+        return False
+    if re.search(r'<\s*(?:lessons|previous_failure)\b', content, re.IGNORECASE):
+        return False
+    if any(normalize_file(target).endswith(tier) for target in declared_targets(content) for tier in TIER_1_NAMES):
         return False
     try:
         order_hash = load_order_hash()

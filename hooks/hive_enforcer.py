@@ -11,10 +11,11 @@ if BRICK_DIR not in sys.path:
     sys.path.insert(0, BRICK_DIR)
 
 try:
-    from hive_common import deny, has_absolute_path_arg, read_text
+    from hive_common import deny, fold, has_absolute_path_arg, read_text
     from hive_project import LOOP_FILES, governing_project, invocation_dirs, resolve_project_dir
     from hive_sterilization import (
-        HIVE_SCRIPTS_DIR, check_terminal_sterilization, is_genuine_pytest, strip_shell_comments, without_helper_runs)
+        APPROVED_HELPER_PATHS, HIVE_SCRIPTS_DIR, check_terminal_sterilization, is_genuine_pytest,
+        strip_shell_comments, without_helper_runs)
     from hive_governance import commit_violation, launch_violation
     from hive_git_guard import git_main_guard_violation, has_git_commit_subcommand
     from hive_recall import process_pre_invocation
@@ -343,6 +344,24 @@ def needs_vault(raw_cmdline):
     lowered = residual.lower()
     return "python" in lowered or "docker" in lowered
 
+def is_single_literal_launcher_call(raw_cmdline, project_dir):
+    """True iff raw_cmdline (comment-stripped) is strictly one literal `python <approved l1_launcher.py> <abs project_dir>`
+    statement with zero shell metacharacters, chaining, redirection, or variable expansion."""
+    cmd = strip_shell_comments(str(raw_cmdline or "")).strip()
+    if not cmd or not project_dir or re.search(r'[;&|\r\n$`()<>]', cmd):
+        return False
+    match = re.fullmatch(
+        r'(?:python3?(?:\.exe)?)[ \t]+(?:"([^"\n]+)"|\'([^\'\n]+)\'|([^\s"\']+))[ \t]+'
+        r'(?:"([^"\n]+)"|\'([^\'\n]+)\'|([^\s"\']+))', cmd, flags=re.IGNORECASE)
+    if not match:
+        return False
+    script = next(g for g in match.groups()[:3] if g is not None)
+    workspace = next(g for g in match.groups()[3:] if g is not None)
+    approved_launchers = {fold(p) for p in APPROVED_HELPER_PATHS if fold(p).endswith('/l1_launcher.py')}
+    return (fold(script) in approved_launchers and os.path.isabs(workspace)
+            and fold(os.path.abspath(workspace)) == fold(os.path.abspath(project_dir)))
+
+
 def check_run_command(args, transcript_path, workspace_paths=None):
     raw_cmdline = str(args.get("CommandLine", "") or "")
     cmdline = raw_cmdline.lower()
@@ -410,8 +429,8 @@ def check_run_command(args, transcript_path, workspace_paths=None):
         legacy = legacy_launcher_violation(project_dir)
         if legacy:
             return legacy
-        # Opus-reviewed l1_launcher.py orders pass autonomously (0 HITL popup); raw claude CLI or unreviewed launches stop at Alan
-        if not re.search(CLAUDE_CLI_REGEX, cmdline) and is_opus_approved_launcher_order(project_dir):
+        # Single literal Opus-reviewed l1_launcher.py call passes autonomously (0 HITL popup); chained/Tier-1/CLI stop at Alan
+        if is_single_literal_launcher_call(raw_cmdline, project_dir) and is_opus_approved_launcher_order(project_dir):
             return None
         # Every surviving invocation still stops at the Human Architect
         return {"decision": "force_ask", "reason": f"{HITL_REASON} Loop documents verified in: {project_dir}"}

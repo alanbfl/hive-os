@@ -164,13 +164,19 @@ def test_sc01_order_hash_recorded_on_every_round_and_cli_flag(repo, brief, tmp_p
 
 
 def test_sc01_approved_remote_launch_passes_after_enrichment(repo, monkeypatch):
-    '''SC-01: a fresh read-only Opus AGREE on the order hash passes autonomously (0 HITL) even after enrichment.'''
+    '''SC-01: canonical hash ignores enrichment for legacy_launcher_violation; clean Opus order passes with 0 HITL,
+    while a pre-planted <lessons>/<previous_failure> block fails closed to HITL force_ask.'''
     base = order_text('src/app.py')
     save_log(repo, entry(hoh.order_sha256(base), at=iso(-23.5), model='opus'))
-    write_order(repo, hoh.BOM + (LESSONS + base + FAILURE).replace('\n', '\r\n'))
+    write_order(repo, base)
     assert hpm.legacy_launcher_violation(str(repo)) is None
     assert hpm.is_opus_approved_launcher_order(str(repo)) is True
     assert launch(repo, monkeypatch) == {}
+    write_order(repo, hoh.BOM + (LESSONS + base + FAILURE).replace('\n', '\r\n'))
+    assert hpm.legacy_launcher_violation(str(repo)) is None
+    assert hpm.is_opus_approved_launcher_order(str(repo)) is False
+    planted = launch(repo, monkeypatch)
+    assert planted['decision'] == 'force_ask' and planted['reason'].startswith(hive_enforcer.HITL_REASON)
     fresh = entry('abc')
     assert hoh.approval_status([fresh], 'abc', required_models=('opus',)) == (
         True, hoh.APPROVED + ': round 1 AGREE at ' + fresh['at'])
